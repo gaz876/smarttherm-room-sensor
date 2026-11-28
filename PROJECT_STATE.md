@@ -1,3 +1,7 @@
+## 2026-11-29 — MQTT runtime fixture retry
+
+- Source 075b15d2f5928560180588d5674a2c4d07acaa13, workflow bff8baf09ccb941a53966bac2e364bed2e2af45b, workflow blob 6ee907d9cbf36ca6860d642ee0f263d684e03822; run 46195869528 observed in progress. Fixture-only IPv6 correction; isolation and source pins verified. No QEMU PASS claim. Next: retrieve full job log, verify actual runtime and correct genuine defects. No firmware admission, deployment, hardware or production change.
+
 ## 2026-11-29 — QEMU fixture build correction
 
 - Run 46195579404/job 141135887149 failed before QEMU execution (exit 2; full log 1873 lines/242332 chars). Probe and policy objects compiled, but native Espressif net__esp_tls.c references sockaddr_in6 in listener/address functions, unavailable with fixture CONFIG_LWIP_IPV6=n. No runtime result.
