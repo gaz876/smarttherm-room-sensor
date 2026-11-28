@@ -1,4 +1,4 @@
-name: Isolated Mosquitto port compile qualification
+name: Isolated Mosquitto port QEMU qualification
 on:
   push:
     branches: ['ci/mqtt-port-qualification-20261129']
@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 20
     permissions: {}
     steps:
-      - name: Fetch pinned public sources and compile offline without listener
+      - name: Fetch pinned public sources and execute isolated QEMU loopback
         shell: bash
         run: |
           set -euo pipefail
@@ -22,7 +22,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          source_sha=45154686b93ac006b4625ce491262d6469bed6ee
+          source_sha=b3287e97c6878e1717c1636b4358823e4750be19
           port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
           mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
           fetch_pin() {
@@ -54,8 +54,16 @@ jobs:
           git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
           test -z "$(find "$work/input" -type l -print -quit)"
           printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_port_probe)' > "$work/input/CMakeLists.txt"
-          printf '%s\n' 'idf_component_register(SRCS "probe.c" INCLUDE_DIRS "." REQUIRES mosquitto)' > "$work/input/main/CMakeLists.txt"
-          printf '%s\n' '#include <stddef.h>' '#include "mosq_broker.h"' 'void app_main(void) {' '    volatile int rc = mosq_broker_run(NULL);' '    (void)rc;' '}' > "$work/input/main/probe.c"
+          for spec in '49302768585f88ee2b4f5a96a9d68bf13736d925 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'b414577446c407a4aff1a31cf85b3072515e4faa tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ad2bfa2e30f61590d164a426ab5c36f43219c0cf tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
+            read -r expected source target <<< "$spec"
+            test "$(git -C "$work/project" rev-parse "$source_sha:$source")" = "$expected"
+            git -C "$work/project" show "$source_sha:$source" > "$work/input/$target"
+            test "$(git hash-object "$work/input/$target")" = "$expected"
+          done
+          echo MQTT_RUNTIME_INPUT_BLOBS_OK=5
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 -o "$work/input/qemu.tar.xz" https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-riscv32-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
+          test "$(stat -c %s "$work/input/qemu.tar.xz")" = 16842920
+          (cd "$work/input"; echo '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' | sha256sum -c -)
           image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
           docker pull --platform linux/amd64 "$image"
           docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{json .RepoDigests}}' "$image"
@@ -82,6 +90,9 @@ jobs:
             echo MQTT_PORT_PATCH_APPLY_OK
             idf.py set-target esp32c3
             idf.py build
+            grep -qx "CONFIG_LWIP_NETIF_LOOPBACK=y" sdkconfig
+            grep -qx "# CONFIG_LWIP_IPV6 is not set" sdkconfig
+            grep -qx "CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y" sdkconfig
             riscv32-esp-elf-nm build/mqtt_port_probe.elf > /tmp/mqtt-symbols
             for sym in mosq_broker_run mosquitto_acl_check __wrap_mosquitto_unpwd_check g_room_mosq_acl net__is_connected; do
               grep -E "[[:space:]]$sym$" /tmp/mqtt-symbols
@@ -89,4 +100,20 @@ jobs:
             idf.py size
             sha256sum build/mqtt_port_probe.elf build/mqtt_port_probe.bin
             echo MQTT_PORT_C3_LINK_OK
+            mkdir /tmp/qemu-tool
+            tar --no-same-owner --no-same-permissions -xJf /input/qemu.tar.xz -C /tmp/qemu-tool
+            export PATH="/tmp/qemu-tool/qemu/bin:$PATH"
+            qemu-system-riscv32 --version
+            rc=0
+            timeout --kill-after=5s 90s idf.py qemu --qemu-extra-args="-nic none" </dev/null > /tmp/qemu.log 2>&1 || rc=$?
+            tr -d "\r" < /tmp/qemu.log > /tmp/qemu-clean.log
+            cat /tmp/qemu-clean.log
+            test "$rc" = 0 || test "$rc" = 124
+            test "$(grep -Fxc MQTT_RUNTIME_START_GATES_OK /tmp/qemu-clean.log)" = 1
+            test "$(grep -Fxc MQTT_RUNTIME_AUTH_REJECT_OK /tmp/qemu-clean.log)" = 1
+            test "$(grep -Ec "^MQTT_RUNTIME_ROUND_OK round=[123] free=[0-9]+ min=[0-9]+$" /tmp/qemu-clean.log)" = 3
+            test "$(grep -Fxc "MQTT_RUNTIME_ACL_RECONNECT_OK rounds=3 deliveries=3" /tmp/qemu-clean.log)" = 1
+            test "$(grep -Fxc MQTT_RUNTIME_PASS /tmp/qemu-clean.log)" = 1
+            if grep -E "MQTT_RUNTIME_FAIL|Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then exit 1; fi
+            echo MQTT_RUNTIME_QEMU_OK
           '
