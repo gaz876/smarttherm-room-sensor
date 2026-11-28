@@ -1,0 +1,24 @@
+diff --git a/components/mosquitto/port/net__esp_tls.c b/components/mosquitto/port/net__esp_tls.c
+--- a/components/mosquitto/port/net__esp_tls.c
++++ b/components/mosquitto/port/net__esp_tls.c
+@@ -394,6 +394,20 @@
+ }
+ 
+ 
++/* Match the upstream keepalive socket-state predicate; not a liveness probe. */
++bool net__is_connected(struct mosquitto *mosq)
++{
++    if (!mosq) {
++        return false;
++    }
++#if defined(WITH_BROKER) && defined(WITH_WEBSOCKETS)
++    return mosq->sock != INVALID_SOCKET || mosq->wsi != NULL;
++#else
++    return mosq->sock != INVALID_SOCKET;
++#endif
++}
++
++
+ /* Close a socket associated with a context and set it to -1.
+  * Returns 1 on failure (context is NULL)
+  * Returns 0 on success.
