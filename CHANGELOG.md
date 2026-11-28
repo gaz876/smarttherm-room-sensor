@@ -1,3 +1,8 @@
+## 2026-11-29 — QEMU fixture build correction
+
+- Run 46195579404/job 141135887149 failed before QEMU execution (exit 2; full log 1873 lines/242332 chars). Probe and policy objects compiled, but native Espressif net__esp_tls.c references sockaddr_in6 in listener/address functions, unavailable with fixture CONFIG_LWIP_IPV6=n. No runtime result.
+- Corrected only experimental sdkconfig.defaults to CONFIG_LWIP_IPV6=y (blob ec3cf7a25ab23c99d4752598d385f9ad656e3fea), matching prior successful link configuration. Broker host remains exactly 127.0.0.1; no physical networking, Docker network none and QEMU NIC none unchanged. No production firmware or port security relaxation. Next retry same fixture and inspect actual runtime. Rollback by reverting fixture-only config change.
+
 ## 2026-11-29 — Isolated MQTT QEMU runtime qualification launched
 
 - Fixture source b3287e97c6878e1717c1636b4358823e4750be19; CI head c5cf6d497c4dee7b6054d073c9ec47b68f6dea2c, workflow blob f0e199748d767814e9ad99a89cac6e00e37f9a7e, run 46195579404/job 141135887149 observed in progress. Same isolated public push-only workflow, permissions {}, standard runner, no external Actions, no secrets/private inputs, no artifacts. Pinned ESP-IDF and Mosquitto/port/patches; five verified fixture/policy blob pins, QEMU archive SHA256 547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77. Read-only Docker input, network none, QEMU NIC none, loopback-only synthetic identity and payload. Timeout and explicit runtime markers required. No live equipment or deployable firmware.
