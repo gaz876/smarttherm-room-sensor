@@ -1,0 +1,239 @@
+diff --git a/components/mosquitto/port/include/mosq_broker.h b/components/mosquitto/port/include/mosq_broker.h
+--- a/components/mosquitto/port/include/mosq_broker.h
++++ b/components/mosquitto/port/include/mosq_broker.h
+@@ -5,7 +5,9 @@
+  */
+ #pragma once
+ #include "mosquitto.h"
+-#include "esp_tls.h"
++#include "esp_tls.h"
++#include <stdbool.h>
++#include <stdint.h>
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -15,7 +17,11 @@
+ 
+ typedef void (*mosq_message_cb_t)(char *client, char *topic, char *data, int len, int qos, int retain);
+ 
+-typedef int (*mosq_connect_cb_t)(const char *client_id, const char *username, const char *password, int password_len);
++typedef int (*mosq_connect_cb_t)(const char *client_id, const char *username, const char *password, int password_len);
++/* Qualification-only callback. Zero explicitly permits the operation. */
++typedef int (*room_mosq_acl_cb_t)(const char *username, const char *client_id,
++                                const char *topic, const void *payload,
++                                uint32_t len, uint8_t qos, bool retain, int access);
+ /**
+  * @brief Mosquitto configuration structure
+  *
+@@ -35,7 +41,8 @@
+                                      * On message callback. If configured, user function is called
+                                      * whenever mosquitto processes a message.
+                                      */
+-    mosq_connect_cb_t handle_connect_cb; /*!< On connect callback. If configured, user function is called
++    room_mosq_acl_cb_t room_acl_cb; /* Mandatory in the qualification build. */
++    mosq_connect_cb_t handle_connect_cb; /*!< On connect callback. If configured, user function is called
+                                      * whenever a client attempts to connect. The callback receives
+                                      * client_id, username, password, and password length. Return 0 to
+                                      * accept the connection, non-zero to reject it.
+diff --git a/components/mosquitto/port/callbacks.c b/components/mosquitto/port/callbacks.c
+--- a/components/mosquitto/port/callbacks.c
++++ b/components/mosquitto/port/callbacks.c
+@@ -17,7 +17,8 @@
+ #include "mosq_broker.h"
+ 
+ mosq_message_cb_t g_mosq_message_callback = NULL;
+-mosq_connect_cb_t g_mosq_connect_callback = NULL;
++mosq_connect_cb_t g_mosq_connect_callback = NULL;
++room_mosq_acl_cb_t g_room_mosq_acl = NULL;
+ 
+ int mosquitto_callback_register(
+     mosquitto_plugin_id_t *identifier,
+@@ -54,7 +55,7 @@
+     return MOSQ_ERR_SUCCESS;
+ }
+ 
+-int __real_mosquitto_unpwd_check(struct mosquitto *context);
++/* The experimental port uses a mandatory credential verifier, not the permissive default. */
+ 
+ /* Wrapper function to intercept mosquitto_unpwd_check calls via linker wrapping */
+ int __wrap_mosquitto_unpwd_check(struct mosquitto *context)
+@@ -62,7 +63,13 @@
+     int rc;
+     int password_len = 0;
+ 
+-    /* Call user's connect callback if set */
++    if (!context || !context->id || !context->id[0] ||
++        !context->username || !context->username[0] ||
++        !context->password || !context->password[0] || !g_mosq_connect_callback) {
++        return MOSQ_ERR_AUTH;
++    }
++
++    /* The pinned CONNECT parser rejects embedded NUL before this callback. */
+     if (g_mosq_connect_callback) {
+         /* Extract password length if password is present.
+          * Note: MQTT passwords are binary data, but mosquitto stores them as null-terminated strings.
+@@ -86,6 +93,5 @@
+         }
+     }
+ 
+-    /* Call the original function */
+-    return __real_mosquitto_unpwd_check(context);
++    return g_mosq_connect_callback ? MOSQ_ERR_SUCCESS : MOSQ_ERR_AUTH;
+ }
+diff --git a/components/mosquitto/port/broker.c b/components/mosquitto/port/broker.c
+--- a/components/mosquitto/port/broker.c
++++ b/components/mosquitto/port/broker.c
+@@ -61,7 +61,7 @@
+     listeners = db.config->listeners;
+ 
+     listener__set_defaults(&listeners[db.config->listener_count]);
+-    listeners[db.config->listener_count].security_options.allow_anonymous = true;
++    listeners[db.config->listener_count].security_options.allow_anonymous = false;
+     listeners[db.config->listener_count].max_connections = 4;
+     listeners[db.config->listener_count].port = port;
+     listeners[db.config->listener_count].host = mosquitto__strdup(host);
+@@ -110,7 +110,8 @@
+ }
+ 
+ extern mosq_message_cb_t g_mosq_message_callback;
+-extern mosq_connect_cb_t g_mosq_connect_callback;
++extern mosq_connect_cb_t g_mosq_connect_callback;
++extern room_mosq_acl_cb_t g_room_mosq_acl;
+ 
+ /*
+  * mosquitto_main_loop() calls mux__cleanup() as its final action, which frees
+@@ -149,7 +150,8 @@
+ 
+     /* Qualification fixture only: never bind an external interface. */
+     if (!broker_config || !broker_config->host ||
+-        strcmp(broker_config->host, "127.0.0.1") != 0) {
++        strcmp(broker_config->host, "127.0.0.1") != 0 || broker_config->tls_cfg ||
++        !broker_config->handle_connect_cb || !broker_config->room_acl_cb) {
+         return MOSQ_ERR_INVAL;
+     }
+ 
+@@ -169,9 +171,8 @@
+     if (broker_config->handle_message_cb) {
+         g_mosq_message_callback = broker_config->handle_message_cb;
+     }
+-    if (broker_config->handle_connect_cb) {
+-        g_mosq_connect_callback = broker_config->handle_connect_cb;
+-    }
++    g_mosq_connect_callback = broker_config->handle_connect_cb;
++    g_room_mosq_acl = broker_config->room_acl_cb;
+ 
+     db.config = &config;
+ 
+@@ -254,7 +255,10 @@
+ 
+     log__close(&config);
+     config__cleanup(db.config);
+-    net__broker_cleanup();
+-
+-    return rc;
++    net__broker_cleanup();
++    g_room_mosq_acl = NULL;
++    g_mosq_connect_callback = NULL;
++    g_mosq_message_callback = NULL;
++
++    return rc;
+ }
+diff --git a/components/mosquitto/port/config.c b/components/mosquitto/port/config.c
+--- a/components/mosquitto/port/config.c
++++ b/components/mosquitto/port/config.c
+@@ -43,7 +43,7 @@
+     mosquitto__free(config->security_options.acl_file);
+     config->security_options.acl_file = NULL;
+ 
+-    config->security_options.allow_anonymous = -1;
++    config->security_options.allow_anonymous = false;
+     config->security_options.allow_zero_length_clientid = true;
+     config->security_options.auto_id_prefix = NULL;
+     config->security_options.auto_id_prefix_len = 0;
+@@ -217,7 +217,7 @@
+ 
+ const char *mosquitto_client_username(const struct mosquitto *client)
+ {
+-    return client->id;
++    return client ? client->username : NULL;
+ }
+ 
+ char *misc__trimblanks(char *str)
+diff --git a/components/mosquitto/port/priv_include/config.h b/components/mosquitto/port/priv_include/config.h
+--- a/components/mosquitto/port/priv_include/config.h
++++ b/components/mosquitto/port/priv_include/config.h
+@@ -21,4 +21,4 @@
+ #include "net/if.h"
+ #include "esp_idf_version.h"
+ 
+-#define VERSION "v2.0.20~9"
++#define VERSION "v2.0.23-room-qualification"
+diff --git a/components/mosquitto/mosquitto/src/security.c b/components/mosquitto/mosquitto/src/security.c
+--- a/components/mosquitto/mosquitto/src/security.c
++++ b/components/mosquitto/mosquitto/src/security.c
+@@ -26,7 +26,9 @@
+ #include "mosquitto_plugin.h"
+ #include "memory_mosq.h"
+ #include "lib_load.h"
+-#include "utlist.h"
++#include "utlist.h"
++#include "mosq_broker.h"
++extern room_mosq_acl_cb_t g_room_mosq_acl;
+ 
+ typedef int (*FUNC_auth_plugin_version)(void);
+ typedef int (*FUNC_plugin_version)(int, const int *);
+@@ -685,12 +687,13 @@
+ 	struct mosquitto__callback *cb_base;
+ 	struct mosquitto_evt_acl_check event_data;
+ 
+-	if(!context->id){
+-		return MOSQ_ERR_ACL_DENIED;
+-	}
+-	if(context->bridge){
+-		return MOSQ_ERR_SUCCESS;
+-	}
++	/* The room-sensor port must explicitly permit every ACL decision. */
++	if(!context || !context->id || !context->username || !topic ||
++			context->bridge || !g_room_mosq_acl ||
++			g_room_mosq_acl(context->username, context->id, topic, payload,
++				payloadlen, qos, retain, access) != 0){
++		return MOSQ_ERR_ACL_DENIED;
++	}
+ 
+ 	rc = acl__check_dollar(topic, access);
+ 	if(rc) return rc;
+diff --git a/components/mosquitto/mosquitto/src/handle_connect.c b/components/mosquitto/mosquitto/src/handle_connect.c
+--- a/components/mosquitto/mosquitto/src/handle_connect.c
++++ b/components/mosquitto/mosquitto/src/handle_connect.c
+@@ -585,7 +585,14 @@
+ 	}
+ 	will_retain = ((connect_flags & 0x20) == 0x20);
+ 	password_flag = connect_flags & 0x40;
+-	username_flag = connect_flags & 0x80;
++	username_flag = connect_flags & 0x80;
++
++	/* Qualification profile: clean MQTT 3.1.1 basic-auth sessions only. */
++	if(protocol_version != PROTOCOL_VERSION_v311 || context->is_bridge ||
++			!clean_start || will || !username_flag || !password_flag){
++		rc = MOSQ_ERR_AUTH;
++		goto handle_connect_error;
++	}
+ 
+ 	if(will && will_retain && db.config->retain_available == false){
+ 		if(protocol_version == mosq_p_mqtt5){
+@@ -745,7 +752,14 @@
+ 		}
+ 	}
+ 
+-	if(context->in_packet.pos != context->in_packet.remaining_length){
++	/* Password is binary in MQTT; reject NUL and empty values before the C-string verifier. */
++	if(!username || !username[0] || !password || !slen ||
++			memchr(password, '\0', slen) != NULL){
++		rc = MOSQ_ERR_AUTH;
++		goto handle_connect_error;
++	}
++
++	if(context->in_packet.pos != context->in_packet.remaining_length){
+ 		/* Surplus data at end of packet, this must be an error. */
+ 		log__printf(NULL, MOSQ_LOG_INFO, "Protocol error from %s: CONNECT packet with overlong remaining length (%d:%d).",
+ 				context->id, context->in_packet.pos, context->in_packet.remaining_length);
