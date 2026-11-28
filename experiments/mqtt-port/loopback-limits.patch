@@ -1,0 +1,68 @@
+diff --git a/components/mosquitto/port/config.c b/components/mosquitto/port/config.c
+--- a/components/mosquitto/port/config.c
++++ b/components/mosquitto/port/config.c
+@@ -79,11 +79,12 @@
+     mosquitto__free(config->log_timestamp_format);
+     config->log_timestamp_format = NULL;
+     config->max_keepalive = 0;
+-    config->max_packet_size = 0;
++    config->max_packet_size = 512;
++    config->message_size_limit = 16;
+-    config->max_inflight_messages = 20;
++    config->max_inflight_messages = 1;
+-    config->max_queued_messages = 1000;
++    config->max_queued_messages = 1;
+-    config->max_inflight_bytes = 0;
++    config->max_inflight_bytes = 512;
+-    config->max_queued_bytes = 0;
++    config->max_queued_bytes = 512;
+     config->persistence = false;
+     mosquitto__free(config->persistence_location);
+     config->persistence_location = NULL;
+@@ -91,7 +92,7 @@
+     config->persistence_file = NULL;
+     config->persistent_client_expiration = 0;
+     config->queue_qos0_messages = false;
+-    config->retain_available = true;
++    config->retain_available = false;
+     config->set_tcp_nodelay = false;
+ #if defined(WITH_SYS_TREE)
+     config->sys_interval = CONFIG_MOSQ_SYS_UPDATE_INTERVAL;
+diff --git a/components/mosquitto/port/broker.c b/components/mosquitto/port/broker.c
+--- a/components/mosquitto/port/broker.c
++++ b/components/mosquitto/port/broker.c
+@@ -10,7 +10,8 @@
+ #include "memory_mosq.h"
+ #include "mosq_broker.h"
+ #include <time.h>
+-#include <sys/time.h>
++#include <sys/time.h>
++#include <string.h>
+ 
+ static struct mosquitto__listener_sock *listensock = NULL;
+ static int listensock_count = 0;
+@@ -61,7 +62,8 @@
+ 
+     listener__set_defaults(&listeners[db.config->listener_count]);
+     listeners[db.config->listener_count].security_options.allow_anonymous = true;
+-    listeners[db.config->listener_count].port = port;
++    listeners[db.config->listener_count].max_connections = 4;
++    listeners[db.config->listener_count].port = port;
+     listeners[db.config->listener_count].host = mosquitto__strdup(host);
+     if (listeners[db.config->listener_count].host == NULL) {
+         return MOSQ_ERR_NOMEM;
+@@ -145,7 +147,13 @@
+     struct timeval tv;
+     struct mosquitto *ctxt, *ctxt_tmp;
+ 
+-    gettimeofday(&tv, NULL);
++    /* Qualification fixture only: never bind an external interface. */
++    if (!broker_config || !broker_config->host ||
++        strcmp(broker_config->host, "127.0.0.1") != 0) {
++        return MOSQ_ERR_INVAL;
++    }
++
++    gettimeofday(&tv, NULL);
+ 
+     memset(&db, 0, sizeof(struct mosquitto_db));
+     db.now_s = mosquitto_time();
