@@ -1,3 +1,8 @@
+## 2026-11-29 — Keepalive compatibility retry launched
+
+- Source 45154686b93ac006b4625ce491262d6469bed6ee, keepalive patch blob 3a35dca304187e3a736ee8e00e8ae07547a5aa19. Isolated CI branch head 0ac12331710c94f48e77e0ed7d33ac184e00bef0, workflow blob fe73fa02d7e27837b5ab5eeb7d39f9ba225a85c6; run 46194904470 observed in progress. Changed only source pin, added exact third patch with apply/reverse checks, and required net__is_connected linked symbol. Prior audited public isolation unchanged; no production workflow, deployment, artifacts, external listener or hardware. No link PASS until full log and actual markers verified.
+- Next: inspect retry result and all jobs/logs; if link succeeds, proceed to isolated auth/ACL and session lifecycle runtime qualification using synthetic inputs. Dependency not admitted. No firmware changes. Rollback by revert or leave patch and CI branch unused.
+
 ## 2026-11-29 — C3 port link failure and keepalive compatibility correction
 
 - Run 46194469048, job 141132435942, workflow 3aee510199380643bc3705cda4737c284d80f7c6: failed final ELF link (exit 2). Full log retrieved (1843 lines, 254358 characters). Actual MQTT_PORT_PATCH_APPLY_OK printed; patched Mosquitto objects and static library compiled. Undefined net__is_connected from keepalive__add/init/check. No link or runtime PASS. Upstream v2.0.23 lib/net_mosq.c blob b1db14b3c4961817f1540da1c1841fdd266db597 defines the socket sentinel predicate; port net__esp_tls.c blob cbe77158199191e2980588d1f948bd5f6da5e7fd omits it. Close path sets sock to INVALID_SOCKET.
