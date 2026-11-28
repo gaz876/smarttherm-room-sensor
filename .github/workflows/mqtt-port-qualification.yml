@@ -1,0 +1,89 @@
+name: Isolated Mosquitto port compile qualification
+on:
+  push:
+    branches: ['ci/mqtt-port-qualification-20261129']
+    paths: ['.github/workflows/mqtt-port-qualification.yml']
+permissions: {}
+concurrency:
+  group: mqtt-port-qualification
+  cancel-in-progress: true
+jobs:
+  compile:
+    if: github.repository == 'gaz876/smarttherm-room-sensor' && github.ref == 'refs/heads/ci/mqtt-port-qualification-20261129' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - name: Fetch pinned public sources and compile offline without listener
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          source_sha=598abaeccff23924fb87f1521da101ced01961f8
+          port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
+          mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
+          fetch_pin() {
+            git init -q "$work/$1"
+            git -C "$work/$1" -c credential.helper= fetch --no-tags --depth=1 "$2" "$3"
+            test "$(git -C "$work/$1" rev-parse FETCH_HEAD)" = "$3"
+          }
+          fetch_pin project https://github.com/gaz876/smarttherm-room-sensor.git "$source_sha"
+          fetch_pin port https://github.com/espressif/esp-protocols.git "$port_sha"
+          fetch_pin upstream https://github.com/eclipse-mosquitto/mosquitto.git "$mosq_sha"
+          mkdir -p "$work/input/components/mosquitto/mosquitto" "$work/input/patches" "$work/input/main"
+          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c'; do
+            read -r name expected <<< "$pair"
+            path="experiments/mqtt-port/$name"
+            test "$(git -C "$work/project" rev-parse "$source_sha:$path")" = "$expected"
+            git -C "$work/project" show "$source_sha:$path" > "$work/input/patches/$name"
+            test "$(git hash-object "$work/input/patches/$name")" = "$expected"
+          done
+          port_paths=(components/mosquitto/CMakeLists.txt components/mosquitto/Kconfig components/mosquitto/port components/mosquitto/LICENSE.txt components/mosquitto/edl-v10 components/mosquitto/epl-v20 components/sock_utils/CMakeLists.txt components/sock_utils/include components/sock_utils/src)
+          upstream_paths=(config.h src lib include deps LICENSE.txt NOTICE.md edl-v10 epl-v20)
+          git -C "$work/port" ls-tree -r "$port_sha" -- "${port_paths[@]}" > "$work/port-manifest"
+          git -C "$work/upstream" ls-tree -r "$mosq_sha" -- "${upstream_paths[@]}" > "$work/upstream-manifest"
+          for manifest in "$work/port-manifest" "$work/upstream-manifest"; do
+            test -s "$manifest"
+            awk '$1 != "100644" && $1 != "100755" {exit 1}' "$manifest"
+            cat "$manifest"
+          done
+          git -C "$work/port" archive "$port_sha" -- "${port_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input"
+          git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
+          test -z "$(find "$work/input" -type l -print -quit)"
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_port_probe)' > "$work/input/CMakeLists.txt"
+          printf '%s\n' 'idf_component_register(SRCS "probe.c" INCLUDE_DIRS "." REQUIRES mosquitto)' > "$work/input/main/CMakeLists.txt"
+          printf '%s\n' '#include <stddef.h>' '#include "mosq_broker.h"' 'void app_main(void) {' '    volatile int rc = mosq_broker_run(NULL);' '    (void)rc;' '}' > "$work/input/main/probe.c"
+          image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
+          docker pull --platform linux/amd64 "$image"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{json .RepoDigests}}' "$image"
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g --mount "type=bind,source=$work/input,target=/input,readonly" -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2 "$image" bash -euo pipefail -c '
+            test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+            git -C "$IDF_PATH" diff --quiet
+            git -C "$IDF_PATH" diff --cached --quiet
+            git -C "$IDF_PATH" submodule status --recursive > /tmp/submodules.txt
+            if grep -q "^[+U-]" /tmp/submodules.txt; then exit 1; fi
+            idf.py --version
+            riscv32-esp-elf-gcc --version
+            mkdir /tmp/mqtt-probe
+            cp -R --no-preserve=ownership /input/. /tmp/mqtt-probe/
+            cd /tmp/mqtt-probe
+            git apply --check patches/loopback-limits.patch
+            git apply patches/loopback-limits.patch
+            git apply --reverse --check patches/loopback-limits.patch
+            git apply --check patches/mandatory-auth-acl.patch
+            git apply patches/mandatory-auth-acl.patch
+            git apply --reverse --check patches/mandatory-auth-acl.patch
+            echo MQTT_PORT_PATCH_APPLY_OK
+            idf.py set-target esp32c3
+            idf.py build
+            riscv32-esp-elf-nm build/mqtt_port_probe.elf > /tmp/mqtt-symbols
+            for sym in mosq_broker_run mosquitto_acl_check __wrap_mosquitto_unpwd_check g_room_mosq_acl; do
+              grep -E "[[:space:]]$sym$" /tmp/mqtt-symbols
+            done
+            idf.py size
+            sha256sum build/mqtt_port_probe.elf build/mqtt_port_probe.bin
+            echo MQTT_PORT_C3_LINK_OK
+          '
