@@ -22,7 +22,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          source_sha=d6a6479cf95f17851c8fdc80146fa0a04e581033
+          source_sha=8ec0a8e9ec45b92852f34bcec577ae743f1c1d26
           port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
           mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
           fetch_pin() {
@@ -54,7 +54,7 @@ jobs:
           git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
           test -z "$(find "$work/input" -type l -print -quit)"
           printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_port_probe)' > "$work/input/CMakeLists.txt"
-          for spec in '49302768585f88ee2b4f5a96a9d68bf13736d925 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'b414577446c407a4aff1a31cf85b3072515e4faa tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
+          for spec in '10798aefb5d78ac9028e01bf2b90b781cef6dcf7 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'b414577446c407a4aff1a31cf85b3072515e4faa tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
             read -r expected source target <<< "$spec"
             test "$(git -C "$work/project" rev-parse "$source_sha:$source")" = "$expected"
             git -C "$work/project" show "$source_sha:$source" > "$work/input/$target"
@@ -108,7 +108,7 @@ jobs:
             export PATH="/tmp/qemu-tool/qemu/bin:$PATH"
             qemu-system-riscv32 --version
             rc=0
-            timeout --kill-after=5s 90s idf.py qemu --qemu-extra-args="-nic none" </dev/null > /tmp/qemu.log 2>&1 || rc=$?
+            timeout --kill-after=5s 420s idf.py qemu --qemu-extra-args="-nic none" </dev/null > /tmp/qemu.log 2>&1 || rc=$?
             tr -d "\r" < /tmp/qemu.log > /tmp/qemu-clean.log
             cat /tmp/qemu-clean.log
             if grep -Eq "Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then
@@ -122,8 +122,10 @@ jobs:
             test "$rc" = 0 || test "$rc" = 124
             test "$(grep -Fxc MQTT_RUNTIME_START_GATES_OK /tmp/qemu-clean.log)" = 1
             test "$(grep -Fxc MQTT_RUNTIME_AUTH_REJECT_OK /tmp/qemu-clean.log)" = 1
-            test "$(grep -Ec "^MQTT_RUNTIME_ROUND_OK round=[123] free=[0-9]+ min=[0-9]+$" /tmp/qemu-clean.log)" = 3
-            test "$(grep -Fxc "MQTT_RUNTIME_ACL_RECONNECT_OK rounds=3 deliveries=3" /tmp/qemu-clean.log)" = 1
+            test "$(grep -Ec "^MQTT_RUNTIME_ROUND_OK round=([1-9]|1[012]) free=[0-9]+ min=[0-9]+$" /tmp/qemu-clean.log)" = 12
+            test "$(grep -Ec "^MQTT_RUNTIME_SETTLED batch=[12] free=[0-9]+ wait_ms=[0-9]+$" /tmp/qemu-clean.log)" = 2
+            test "$(grep -Ec "^MQTT_RUNTIME_HEAP_RECOVERY_OK baseline=[0-9]+ after=[0-9]+ tolerance=512$" /tmp/qemu-clean.log)" = 1
+            test "$(grep -Fxc "MQTT_RUNTIME_ACL_RECONNECT_OK rounds=12 deliveries=12" /tmp/qemu-clean.log)" = 1
             test "$(grep -Fxc MQTT_RUNTIME_PASS /tmp/qemu-clean.log)" = 1
             if grep -E "MQTT_RUNTIME_FAIL|Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then exit 1; fi
             echo MQTT_RUNTIME_QEMU_OK
