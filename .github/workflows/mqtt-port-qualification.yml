@@ -22,7 +22,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          source_sha=3777ce4d454961457894a03022d48eca7a0397a7
+          source_sha=202d8a2a6453455c7c70581f367c7bd1f52d2f1c
           port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
           mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
           fetch_pin() {
@@ -34,7 +34,7 @@ jobs:
           fetch_pin port https://github.com/espressif/esp-protocols.git "$port_sha"
           fetch_pin upstream https://github.com/eclipse-mosquitto/mosquitto.git "$mosq_sha"
           mkdir -p "$work/input/components/mosquitto/mosquitto" "$work/input/patches" "$work/input/main"
-          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19' 'keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66' 'mux-lifecycle.patch cff771ab2172c9f4b1e0da82966c22908ccd0407'; do
+          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19' 'keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66' 'mux-lifecycle.patch cff771ab2172c9f4b1e0da82966c22908ccd0407' 'partial-start-cleanup.patch 78c9f17967b38858fb50d1a18ab31f7246444dde'; do
             read -r name expected <<< "$pair"
             path="experiments/mqtt-port/$name"
             test "$(git -C "$work/project" rev-parse "$source_sha:$path")" = "$expected"
@@ -54,7 +54,7 @@ jobs:
           git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
           test -z "$(find "$work/input" -type l -print -quit)"
           printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_port_probe)' > "$work/input/CMakeLists.txt"
-          for spec in '966c97cfe55dbd89ab5910658d8f0a9d50693b57 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'b414577446c407a4aff1a31cf85b3072515e4faa tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
+          for spec in 'fec50b78ab404baedde2c896209bc44d6dadce46 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'b414577446c407a4aff1a31cf85b3072515e4faa tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
             read -r expected source target <<< "$spec"
             test "$(git -C "$work/project" rev-parse "$source_sha:$source")" = "$expected"
             git -C "$work/project" show "$source_sha:$source" > "$work/input/$target"
@@ -93,6 +93,9 @@ jobs:
             git apply --check patches/mux-lifecycle.patch
             git apply patches/mux-lifecycle.patch
             git apply --reverse --check patches/mux-lifecycle.patch
+            git apply --check patches/partial-start-cleanup.patch
+            git apply patches/partial-start-cleanup.patch
+            git apply --reverse --check patches/partial-start-cleanup.patch
             echo MQTT_PORT_PATCH_APPLY_OK
             idf.py set-target esp32c3
             idf.py build
@@ -126,13 +129,16 @@ jobs:
             test "$rc" = 0 || test "$rc" = 124
             test "$(grep -Fxc MQTT_RUNTIME_START_GATES_OK /tmp/qemu-clean.log)" = 1
             for cycle in 1 2; do
+              for attempt in 1 2; do
+                test "$(grep -Fxc "MQTT_PARTIAL_START_OK cycle=$cycle attempt=$attempt" /tmp/qemu-clean.log)" = 1
+              done
               test "$(grep -Fxc "MQTT_LIFECYCLE_AUTH_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Fxc "MQTT_LIFECYCLE_DELIVERY_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Fxc "MQTT_LIFECYCLE_STOP_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Ec "^MQTT_RUNTIME_SETTLED batch=$cycle free=[0-9]+ wait_ms=[0-9]+$" /tmp/qemu-clean.log)" = 1
             done
             test "$(grep -Ec "^MQTT_LIFECYCLE_HEAP_OK baseline=[0-9]+ after=[0-9]+ tolerance=512$" /tmp/qemu-clean.log)" = 1
-            test "$(grep -Ec "^MQTT_LIFECYCLE_LISTENER_CLOSED errno=[0-9]+$" /tmp/qemu-clean.log)" = 3
+            test "$(grep -Ec "^MQTT_LIFECYCLE_LISTENER_CLOSED errno=[0-9]+$" /tmp/qemu-clean.log)" = 5
             test "$(grep -Fxc MQTT_LIFECYCLE_PASS /tmp/qemu-clean.log)" = 1
             if grep -E "MQTT_RUNTIME_FAIL|Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then exit 1; fi
             echo MQTT_RUNTIME_QEMU_OK
