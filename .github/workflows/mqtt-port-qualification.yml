@@ -108,6 +108,14 @@ jobs:
             timeout --kill-after=5s 90s idf.py qemu --qemu-extra-args="-nic none" </dev/null > /tmp/qemu.log 2>&1 || rc=$?
             tr -d "\r" < /tmp/qemu.log > /tmp/qemu-clean.log
             cat /tmp/qemu-clean.log
+            if grep -Eq "Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then
+              mapfile -t pcs < <(grep -Eo "(MEPC|RA)[[:space:]]*:[[:space:]]*0x[[:xdigit:]]+" /tmp/qemu-clean.log | grep -oE "0x[[:xdigit:]]+" || true)
+              if ((${#pcs[@]})); then
+                echo MQTT_RUNTIME_PANIC_SYMBOLS
+                riscv32-esp-elf-addr2line -a -f -C -i -e build/mqtt_port_probe.elf "${pcs[@]}"
+              fi
+              exit 1
+            fi
             test "$rc" = 0 || test "$rc" = 124
             test "$(grep -Fxc MQTT_RUNTIME_START_GATES_OK /tmp/qemu-clean.log)" = 1
             test "$(grep -Fxc MQTT_RUNTIME_AUTH_REJECT_OK /tmp/qemu-clean.log)" = 1
