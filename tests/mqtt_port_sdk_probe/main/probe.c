@@ -30,6 +30,7 @@ static const char fixture_password[]="synthetic-fixture-only";
 static atomic_uint auth_ok,auth_no,acl_no,acl_read,acl_write,acl_sub,stop_hits;
 static atomic_bool stop_requested, expect_start_failure;
 static atomic_uint owner_polls;
+static atomic_uint fixture_now_ms, stale_write, stale_read, expiry_routed;
 static TaskHandle_t broker_owner;
 static SemaphoreHandle_t start_gate,stopped_gate;
 /* Linker wrappers belong exclusively to this synthetic fixture. One selected
@@ -91,6 +92,24 @@ static int authenticate(const char *id,const char *user,const char *pw,int len){
     if(ok)atomic_fetch_add(&auth_ok,1u);else atomic_fetch_add(&auth_no,1u);
     return ok?0:MOSQ_ERR_AUTH;
 }
+/* Immutable test-only sample identities/deadlines. In a real adapter, the
+ * deadline must come from trusted measurement/session metadata, not value
+ * equality. The virtual clock permits exact expiry boundary tests. */
+static unsigned fixture_deadline(const void *payload,uint32_t len,bool *expire_on_route){
+    static const struct {const char *value;unsigned deadline;bool advance;} samples[]={
+        {"20.0",10000,false},{"21.5",200,false},{"22.5",400,false},
+        {"18.1",100,false},{"18.2",300,false},{"19.1",150,true},{"19.2",350,true}
+    };
+    *expire_on_route=false;
+    if(!payload)return 0;
+    for(unsigned i=0;i<sizeof samples/sizeof samples[0];i++){
+        if(strlen(samples[i].value)==len&&!memcmp(payload,samples[i].value,len)){
+            *expire_on_route=samples[i].advance;
+            return samples[i].deadline;
+        }
+    }
+    return 0;
+}
 static int authorize(const char *user,const char *id,const char *requested,
                      const void *payload,uint32_t len,uint8_t qos,bool retain,int access){
     room_mqtt_op op;
@@ -100,12 +119,26 @@ static int authorize(const char *user,const char *id,const char *requested,
         case MOSQ_ACL_SUBSCRIBE: op=ROOM_MQTT_SUBSCRIBE;break;
         default: atomic_fetch_add(&acl_no,1u);return MOSQ_ERR_ACL_DENIED;
     }
-    /* The fixed synthetic time interval qualifies ACL routing ONLY.
-     * Real sample age, delivery-time expiry and session binding remain open. */
+    CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
+    bool advance=false;
+    unsigned now=atomic_load(&fixture_now_ms);
+    unsigned deadline=fixture_deadline(payload,len,&advance);
     bool ok=requested&&(!len||payload)&&room_mqtt_policy_allow(role_for(user,id),op,
         (room_mqtt_span){topic,sizeof topic-1},(room_mqtt_span){requested,strlen(requested)},
-        qos,retain,len,0,1);
-    if(!ok){atomic_fetch_add(&acl_no,1u);return MOSQ_ERR_ACL_DENIED;}
+        qos,retain,len,now,deadline);
+    if(!ok){
+        if(deadline&&now>=deadline){
+            if(op==ROOM_MQTT_SEND)atomic_fetch_add(&stale_write,1u);
+            if(op==ROOM_MQTT_DELIVER)atomic_fetch_add(&stale_read,1u);
+        }
+        atomic_fetch_add(&acl_no,1u);return MOSQ_ERR_ACL_DENIED;
+    }
+    /* Route one sample while fresh, then expire it before the outbound
+     * policy recheck. No delay, no scheduling assumption, no clock reset. */
+    if(op==ROOM_MQTT_DELIVER&&advance){
+        atomic_fetch_add(&expiry_routed,1u);
+        atomic_store(&fixture_now_ms,deadline);
+    }
     if(op==ROOM_MQTT_DELIVER)atomic_fetch_add(&acl_read,1u);
     if(op==ROOM_MQTT_SEND)atomic_fetch_add(&acl_write,1u);
     if(op==ROOM_MQTT_SUBSCRIBE)atomic_fetch_add(&acl_sub,1u);
@@ -324,6 +357,7 @@ void app_main(void){
         qualify_allocation_failures(cycle);
         qualify_failed_start(cycle);
         qualify_idle_stop(cycle);
+        atomic_store(&fixture_now_ms,cycle==1?100u:300u);
         CHECK(xSemaphoreGive(start_gate)==pdTRUE);
         unsigned rejected=atomic_load(&auth_no);
         connect_denied("fixture-sensor","fixture-sensor","synthetic-wrong");
@@ -339,9 +373,25 @@ void app_main(void){
         unsigned denied=atomic_load(&acl_no);
         publish(sender,other,"21.0");ping(sender);quiet(receiver);
         CHECK(atomic_load(&acl_no)>denied);
+        unsigned expired_writes=atomic_load(&stale_write);
+        publish(sender,topic,cycle==1?"18.1":"18.2");ping(sender);quiet(receiver);
+        CHECK(atomic_load(&stale_write)==expired_writes+1);
+        printf("MQTT_FRESHNESS_EXPIRED_WRITE_OK cycle=%u\n",cycle);
+        if(cycle==2){
+            expired_writes=atomic_load(&stale_write);
+            publish(sender,topic,"21.5");ping(sender);quiet(receiver);
+            CHECK(atomic_load(&stale_write)==expired_writes+1);
+            puts("MQTT_FRESHNESS_RESTART_OLD_SAMPLE_DENIED");
+        }
+        unsigned expired_reads=atomic_load(&stale_read),routed=atomic_load(&expiry_routed);
+        publish(sender,topic,cycle==1?"19.1":"19.2");ping(sender);quiet(receiver);
+        CHECK(atomic_load(&expiry_routed)==routed+1);
+        CHECK(atomic_load(&stale_read)==expired_reads+1);
+        printf("MQTT_FRESHNESS_EXPIRED_OUTBOUND_OK cycle=%u\n",cycle);
         const char *value=cycle==1?"21.5":"22.5";
         publish(sender,topic,value);receive_value(receiver,value);
         ping(sender);ping(receiver);
+        printf("MQTT_FRESHNESS_FRESH_DELIVERY_OK cycle=%u\n",cycle);
         printf("MQTT_LIFECYCLE_DELIVERY_OK cycle=%u\n",cycle);
         /* Request from the supervising task, with no further MQTT traffic. */
         int64_t requested_at=esp_timer_get_time();
@@ -364,8 +414,9 @@ void app_main(void){
             printf("MQTT_LIFECYCLE_HEAP_OK baseline=%u after=%u tolerance=512\n",(unsigned)baseline,(unsigned)after);
         }
     }
-    CHECK(atomic_load(&auth_ok)==4 && atomic_load(&acl_write)==4 &&
+    CHECK(atomic_load(&auth_ok)==4 && atomic_load(&acl_write)==6 &&
         atomic_load(&acl_read)>=2 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==4);
+    CHECK(atomic_load(&stale_write)==3 && atomic_load(&stale_read)==2 && atomic_load(&expiry_routed)==2);
     puts("MQTT_LIFECYCLE_PASS");fflush(stdout);
     /* The worker is idle; no active broker. QEMU harness ends the fixture. */
 }

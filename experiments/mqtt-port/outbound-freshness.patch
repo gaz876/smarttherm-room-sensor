@@ -1,0 +1,19 @@
+diff --git a/components/mosquitto/mosquitto/src/database.c b/components/mosquitto/mosquitto/src/database.c
+--- a/components/mosquitto/mosquitto/src/database.c
++++ b/components/mosquitto/mosquitto/src/database.c
+@@ -1118,8 +1118,15 @@
+ 	store_props = msg->store->properties;
+ 
+ 	switch(msg->state){
+ 		case mosq_ms_publish_qos0:
++			/* Re-evaluate the mandatory policy before packet construction.
++			 * Routing-time permission alone is not a delivery-time lease. */
++			rc = mosquitto_acl_check(context, topic, payloadlen, msg->store->payload, qos, retain, MOSQ_ACL_READ);
++			if(rc != MOSQ_ERR_SUCCESS){
++				db__message_remove_from_inflight(&context->msgs_out, msg);
++				return rc == MOSQ_ERR_ACL_DENIED ? MOSQ_ERR_SUCCESS : rc;
++			}
+ 			rc = send__publish(context, mid, topic, payloadlen, payload, qos, retain, retries, cmsg_props, store_props, expiry_interval);
+ 			if(rc == MOSQ_ERR_SUCCESS || rc == MOSQ_ERR_OVERSIZE_PACKET){
+ 				db__message_remove_from_inflight(&context->msgs_out, msg);
+ 			}else{
