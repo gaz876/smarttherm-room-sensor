@@ -22,7 +22,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          source_sha=0511faa2ce2f302b0c77bb79eef978d367a67ca8
+          source_sha=e601adebfbae4f96be570d9ba59f8a307edb13a9
           port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
           mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
           fetch_pin() {
@@ -54,13 +54,17 @@ jobs:
           git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
           test -z "$(find "$work/input" -type l -print -quit)"
           printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_port_probe)' > "$work/input/CMakeLists.txt"
-          for spec in 'a2aa350f30e2beab83ee3d2f19a0957b6a381b92 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'dd5a8e920e240ecedf14584888d61e2c5bb7a9f7 tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
+          for spec in '3731c819506067fa1796d7f9ec993655b2655074 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' '71536323aa42bb5b666fb4be57184fad8df3f579 tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
             read -r expected source target <<< "$spec"
             test "$(git -C "$work/project" rev-parse "$source_sha:$source")" = "$expected"
             git -C "$work/project" show "$source_sha:$source" > "$work/input/$target"
             test "$(git hash-object "$work/input/$target")" = "$expected"
           done
-          echo MQTT_RUNTIME_INPUT_BLOBS_OK=5
+          fixture_patch=tests/mqtt_port_sdk_probe/listener-allocation-fixture.patch
+          test "$(git -C "$work/project" rev-parse "$source_sha:$fixture_patch")" = 49f3a4119c11acec0ea1ee1ca2fea29824387ce2
+          git -C "$work/project" show "$source_sha:$fixture_patch" > "$work/input/patches/listener-allocation-fixture.patch"
+          test "$(git hash-object "$work/input/patches/listener-allocation-fixture.patch")" = 49f3a4119c11acec0ea1ee1ca2fea29824387ce2
+          echo MQTT_RUNTIME_INPUT_BLOBS_OK=6
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 -o "$work/input/qemu.tar.xz" https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-riscv32-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
           test "$(stat -c %s "$work/input/qemu.tar.xz")" = 16842920
           (cd "$work/input"; echo '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' | sha256sum -c -)
@@ -102,6 +106,9 @@ jobs:
             git apply --check patches/retain-init-result.patch
             git apply patches/retain-init-result.patch
             git apply --reverse --check patches/retain-init-result.patch
+            git apply --check patches/listener-allocation-fixture.patch
+            git apply patches/listener-allocation-fixture.patch
+            git apply --reverse --check patches/listener-allocation-fixture.patch
             echo MQTT_PORT_PATCH_APPLY_OK
             idf.py set-target esp32c3
             idf.py build
@@ -110,7 +117,7 @@ jobs:
             grep -qx "CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y" sdkconfig
             grep -qx "CONFIG_HEAP_TRACING_OFF=y" sdkconfig
             riscv32-esp-elf-nm build/mqtt_port_probe.elf > /tmp/mqtt-symbols
-            for sym in mosq_broker_run mosquitto_acl_check __wrap_mosquitto_unpwd_check g_room_mosq_acl net__is_connected room_mosq_owner_should_stop; do
+            for sym in mosq_broker_run mosquitto_acl_check __wrap_mosquitto_unpwd_check g_room_mosq_acl net__is_connected room_mosq_owner_should_stop room_fixture_fail_listener_alloc; do
               grep -E "[[:space:]]$sym$" /tmp/mqtt-symbols
             done
             idf.py size
@@ -150,6 +157,7 @@ jobs:
             done
             test "$(grep -Ec "^MQTT_LIFECYCLE_HEAP_OK baseline=[0-9]+ after=[0-9]+ tolerance=512$" /tmp/qemu-clean.log)" = 1
             test "$(grep -Ec "^MQTT_LIFECYCLE_LISTENER_CLOSED errno=[0-9]+$" /tmp/qemu-clean.log)" = 17
+            test "$(grep -Fxc MQTT_FIXTURE_LISTENER_ALLOC_INJECTED /tmp/qemu-clean.log)" = 2
             test "$(grep -Fxc MQTT_LIFECYCLE_PASS /tmp/qemu-clean.log)" = 1
             if grep -E "MQTT_RUNTIME_FAIL|Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then exit 1; fi
             echo MQTT_RUNTIME_QEMU_OK
