@@ -1,6 +1,6 @@
 /* Isolated QEMU-only loopback fixture, never linked into sensor firmware.
  * Synthetic identities and samples only. No physical network or controller.
- * Two orderly owner-task stop/restart cycles; not an external stop API. */
+ * Local synchronized stop intent, observed by owner only; no network stop command. */
 #include "mosq_broker.h"
 #include "mosquitto_plugin.h"
 #include "room_mqtt_policy.h"
@@ -28,7 +28,8 @@ static const char topic[]="fixture/room/value";
 static const char other[]="fixture/room/other";
 static const char fixture_password[]="synthetic-fixture-only";
 static atomic_uint auth_ok,auth_no,acl_no,acl_read,acl_write,acl_sub,stop_hits;
-static atomic_bool stop_armed, expect_start_failure;
+static atomic_bool stop_requested, expect_start_failure;
+static atomic_uint owner_polls;
 static TaskHandle_t broker_owner;
 static SemaphoreHandle_t start_gate,stopped_gate;
 
@@ -59,21 +60,21 @@ static int authorize(const char *user,const char *id,const char *requested,
         (room_mqtt_span){topic,sizeof topic-1},(room_mqtt_span){requested,strlen(requested)},
         qos,retain,len,0,1);
     if(!ok){atomic_fetch_add(&acl_no,1u);return MOSQ_ERR_ACL_DENIED;}
-    /* Local fixture intent only, never a payload command. The callback runs
-     * synchronously in the broker owner; no cross-task access to native run. */
-    if(op==ROOM_MQTT_SEND && atomic_exchange(&stop_armed,false)){
-        CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
-        atomic_fetch_add(&stop_hits,1u);
-        mosq_broker_stop();
-        return MOSQ_ERR_ACL_DENIED;
-    }
     if(op==ROOM_MQTT_DELIVER)atomic_fetch_add(&acl_read,1u);
     if(op==ROOM_MQTT_SEND)atomic_fetch_add(&acl_write,1u);
     if(op==ROOM_MQTT_SUBSCRIBE)atomic_fetch_add(&acl_sub,1u);
     return 0;
 }
+static bool owner_stop_requested(void){
+    CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
+    atomic_fetch_add(&owner_polls,1u);
+    bool requested=atomic_load(&stop_requested);
+    if(requested)atomic_fetch_add(&stop_hits,1u);
+    return requested;
+}
 static struct mosq_broker_config cfg={
-    .host="127.0.0.1",.port=PORT,.handle_connect_cb=authenticate,.room_acl_cb=authorize
+    .host="127.0.0.1",.port=PORT,.handle_connect_cb=authenticate,.room_acl_cb=authorize,
+    .room_stop_requested_cb=owner_stop_requested
 };
 static void broker_task(void *unused){
     (void)unused;
@@ -81,7 +82,7 @@ static void broker_task(void *unused){
         CHECK(xSemaphoreTake(start_gate,portMAX_DELAY)==pdTRUE);
         int rc=mosq_broker_run(&cfg);
         CHECK(rc==(atomic_load(&expect_start_failure)?MOSQ_ERR_UNKNOWN:MOSQ_ERR_SUCCESS));
-        CHECK(!atomic_load(&stop_armed));
+        CHECK(atomic_load(&expect_start_failure)||atomic_load(&stop_requested));
         CHECK(xSemaphoreGive(stopped_gate)==pdTRUE);
     }
 }
@@ -209,6 +210,29 @@ static void qualify_failed_start(unsigned cycle){
     CHECK(close(holder)==0);
     expect_listener_closed();
 }
+/* No client connection is needed. One stop after the owner enters its
+ * loop, another prearmed before startup; both must return and restart. */
+static void qualify_idle_stop(unsigned cycle){
+    unsigned before=atomic_load(&owner_polls), hits=atomic_load(&stop_hits);
+    CHECK(!atomic_load(&stop_requested));
+    if(cycle==2)atomic_store(&stop_requested,true);
+    CHECK(xSemaphoreGive(start_gate)==pdTRUE);
+    int64_t deadline=esp_timer_get_time()+4000000;
+    if(cycle==1){
+        while(atomic_load(&owner_polls)==before){
+            CHECK(esp_timer_get_time()<deadline);
+            vTaskDelay(1);
+        }
+        atomic_store(&stop_requested,true);
+    }
+    atomic_store(&stop_requested,true);
+    CHECK(xSemaphoreTake(stopped_gate,pdMS_TO_TICKS(4000))==pdTRUE);
+    CHECK(atomic_load(&stop_hits)==hits+1);
+    CHECK(atomic_load(&owner_polls)>before);
+    atomic_store(&stop_requested,false);
+    expect_listener_closed();
+    printf("MQTT_OWNER_IDLE_STOP_OK cycle=%u\n",cycle);
+}
 /* Let lwIP finish normal TCP teardown before comparing allocated heap. */
 static size_t settled_heap(unsigned batch){
     const uint32_t wait_ms=2u*CONFIG_LWIP_TCP_MSL+5000u;
@@ -236,6 +260,7 @@ void app_main(void){
     size_t baseline=0;
     for(unsigned cycle=1;cycle<=2;cycle++){
         qualify_failed_start(cycle);
+        qualify_idle_stop(cycle);
         CHECK(xSemaphoreGive(start_gate)==pdTRUE);
         unsigned rejected=atomic_load(&auth_no);
         connect_denied("fixture-sensor","fixture-sensor","synthetic-wrong");
@@ -255,12 +280,16 @@ void app_main(void){
         publish(sender,topic,value);receive_value(receiver,value);
         ping(sender);ping(receiver);
         printf("MQTT_LIFECYCLE_DELIVERY_OK cycle=%u\n",cycle);
-        /* Arm a purely local test intent; the next allowed write enters
-         * the owner's callback. No protocol field requests broker stop. */
-        atomic_store(&stop_armed,true);
-        publish(sender,topic,"23.0");
-        CHECK(xSemaphoreTake(stopped_gate,pdMS_TO_TICKS(10000))==pdTRUE);
-        CHECK(atomic_load(&stop_hits)==cycle);
+        /* Request from the supervising task, with no further MQTT traffic. */
+        int64_t requested_at=esp_timer_get_time();
+        atomic_store(&stop_requested,true);
+        atomic_store(&stop_requested,true);
+        CHECK(xSemaphoreTake(stopped_gate,pdMS_TO_TICKS(4000))==pdTRUE);
+        int64_t elapsed=esp_timer_get_time()-requested_at;
+        CHECK(elapsed>=0&&elapsed<=4000000);
+        CHECK(atomic_load(&stop_hits)==2u*cycle);
+        atomic_store(&stop_requested,false);
+        printf("MQTT_OWNER_CONNECTED_STOP_OK cycle=%u elapsed_us=%lld\n",cycle,(long long)elapsed);
         expect_closed_client(receiver);
         expect_closed_client(sender);
         expect_listener_closed();
@@ -273,7 +302,7 @@ void app_main(void){
         }
     }
     CHECK(atomic_load(&auth_ok)==4 && atomic_load(&acl_write)==4 &&
-        atomic_load(&acl_read)>=2 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==2);
+        atomic_load(&acl_read)>=2 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==4);
     puts("MQTT_LIFECYCLE_PASS");fflush(stdout);
     /* The worker is idle; no active broker. QEMU harness ends the fixture. */
 }

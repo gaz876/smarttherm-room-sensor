@@ -1,0 +1,648 @@
+diff --git a/components/mosquitto/port/broker.c b/components/mosquitto/port/broker.c
+--- a/components/mosquitto/port/broker.c
++++ b/components/mosquitto/port/broker.c
+@@ -113,156 +113,165 @@
+ extern mosq_message_cb_t g_mosq_message_callback;
+ extern mosq_connect_cb_t g_mosq_connect_callback;
+ extern room_mosq_acl_cb_t g_room_mosq_acl;
+-
+-/*
+- * Upstream versions differ on whether their loop invokes mux__cleanup.
+- * Defer such a request; the broker owner always releases the initialized
+- * mux exactly once after Will processing and client teardown.
+- */
+-int __real_mux__cleanup(void);
+-
+-int __wrap_mux__cleanup(void)
+-{
+-    return MOSQ_ERR_SUCCESS;
+-}
+-
+-int mosq_broker_run(struct mosq_broker_config *broker_config)
+-{
+-
+-    struct mosquitto__config config;
+-#ifdef WITH_BRIDGE
+-    int i;
+-#endif
+-    int rc;
+-    struct timeval tv;
+-    struct mosquitto *ctxt, *ctxt_tmp;
+-
+-    /* Qualification fixture only: never bind an external interface. */
+-    if (!broker_config || !broker_config->host ||
+-        strcmp(broker_config->host, "127.0.0.1") != 0 || broker_config->tls_cfg ||
+-        !broker_config->handle_connect_cb || !broker_config->room_acl_cb) {
+-        return MOSQ_ERR_INVAL;
+-    }
+-
+-    gettimeofday(&tv, NULL);
+-
+-    memset(&db, 0, sizeof(struct mosquitto_db));
+-    db.now_s = mosquitto_time();
+-    db.now_real_s = time(NULL);
+-
+-    net__broker_init();
+-
+-    config__init(&config);
+-
+-    if (broker_config->tls_cfg) {
+-        net__set_tls_config(broker_config->tls_cfg);
+-    }
+-    if (broker_config->handle_message_cb) {
+-        g_mosq_message_callback = broker_config->handle_message_cb;
+-    }
+-    g_mosq_connect_callback = broker_config->handle_connect_cb;
+-    g_room_mosq_acl = broker_config->room_acl_cb;
+-
+-    db.config = &config;
+-
+-    /* Match upstream lifecycle before any client context can be admitted. */
+-    rc = keepalive__init();
+-    if (rc != MOSQ_ERR_SUCCESS) {
+-        goto fail_config;
+-    }
+-
+-    rc = db__open(&config);
+-    if (rc != MOSQ_ERR_SUCCESS) {
+-        log__printf(NULL, MOSQ_LOG_ERR, "Error: Couldn't open database.");
+-        goto fail_db;
+-    }
+-
+-    rc = log__init(&config);
+-    if (rc) {
+-        goto fail_log;
+-    }
+-    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s starting", VERSION);
+-    if (db.config_file) {
+-        log__printf(NULL, MOSQ_LOG_INFO, "Config loaded from %s.", db.config_file);
+-    } else {
+-        log__printf(NULL, MOSQ_LOG_INFO, "Using default config.");
+-    }
+-
+-    rc = listeners__add_local(broker_config->host, broker_config->port);
+-    if (rc) {
+-        goto fail_listener;
+-    }
+-
+-    rc = mux__init(listensock, listensock_count);
+-    if (rc) {
+-        /* Pinned poll backend owns no allocation on init failure. */
+-        goto fail_listener;
+-    }
+-
+-#ifdef WITH_BRIDGE
+-    bridge__start_all();
+-#endif
+-
+-    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s running", VERSION);
+-
+-    run = 1;
+-    rc = mosquitto_main_loop(listensock, listensock_count);
+-
+-    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s terminating", VERSION);
+-
+-    HASH_ITER(hh_id, db.contexts_by_id, ctxt, ctxt_tmp) {
+-        context__send_will(ctxt);
+-    }
+-    will_delay__send_all();
+-
+-#ifdef WITH_PERSISTENCE
+-    persist__backup(true);
+-#endif
+-    session_expiry__remove_all();
+-
+-    listeners__stop();
+-
+-    HASH_ITER(hh_id, db.contexts_by_id, ctxt, ctxt_tmp) {
+-#ifdef WITH_WEBSOCKETS
+-        if (!ctxt->wsi)
+-#endif
+-        {
+-            context__cleanup(ctxt, true);
+-        }
+-    }
+-    HASH_ITER(hh_sock, db.contexts_by_sock, ctxt, ctxt_tmp) {
+-        context__cleanup(ctxt, true);
+-    }
+-#ifdef WITH_BRIDGE
+-    for (i = 0; i < db.bridge_count; i++) {
+-        if (db.bridges[i]) {
+-            context__cleanup(db.bridges[i], true);
+-        }
+-    }
+-    mosquitto__free(db.bridges);
+-#endif
+-    context__free_disused();
+-    /* mux__init succeeded on this path; all contexts are now released. */
+-    (void)__real_mux__cleanup();
+-    keepalive__cleanup();
+-
+-    db__close();
+-
+-    mosquitto_security_module_cleanup();
+-
+-    log__close(&config);
+-    goto fail_config;
+-
+-fail_listener:
+-    listeners__stop();
+-fail_log:
+-    log__close(&config);
+-fail_db:
+-    db__close();
+-    keepalive__cleanup();
+-fail_config:
+-    config__cleanup(&config);
+-    net__broker_cleanup();
++static bool (*room_stop_requested_cb)(void);
++
++/* Invoked by the native loop in the owner task, not by a network callback. */
++bool room_mosq_owner_should_stop(void)
++{
++    return room_stop_requested_cb && room_stop_requested_cb();
++}
++
++/*
++ * Upstream versions differ on whether their loop invokes mux__cleanup.
++ * Defer such a request; the broker owner always releases the initialized
++ * mux exactly once after Will processing and client teardown.
++ */
++int __real_mux__cleanup(void);
++
++int __wrap_mux__cleanup(void)
++{
++    return MOSQ_ERR_SUCCESS;
++}
++
++int mosq_broker_run(struct mosq_broker_config *broker_config)
++{
++
++    struct mosquitto__config config;
++#ifdef WITH_BRIDGE
++    int i;
++#endif
++    int rc;
++    struct timeval tv;
++    struct mosquitto *ctxt, *ctxt_tmp;
++
++    /* Qualification fixture only: never bind an external interface. */
++    if (!broker_config || !broker_config->host ||
++        strcmp(broker_config->host, "127.0.0.1") != 0 || broker_config->tls_cfg ||
++        !broker_config->handle_connect_cb || !broker_config->room_acl_cb) {
++        return MOSQ_ERR_INVAL;
++    }
++
++    gettimeofday(&tv, NULL);
++
++    memset(&db, 0, sizeof(struct mosquitto_db));
++    db.now_s = mosquitto_time();
++    db.now_real_s = time(NULL);
++
++    net__broker_init();
++
++    config__init(&config);
++
++    if (broker_config->tls_cfg) {
++        net__set_tls_config(broker_config->tls_cfg);
++    }
++    if (broker_config->handle_message_cb) {
++        g_mosq_message_callback = broker_config->handle_message_cb;
++    }
++    g_mosq_connect_callback = broker_config->handle_connect_cb;
++    g_room_mosq_acl = broker_config->room_acl_cb;
++    room_stop_requested_cb = broker_config->room_stop_requested_cb;
++
++    db.config = &config;
++
++    /* Match upstream lifecycle before any client context can be admitted. */
++    rc = keepalive__init();
++    if (rc != MOSQ_ERR_SUCCESS) {
++        goto fail_config;
++    }
++
++    rc = db__open(&config);
++    if (rc != MOSQ_ERR_SUCCESS) {
++        log__printf(NULL, MOSQ_LOG_ERR, "Error: Couldn't open database.");
++        goto fail_db;
++    }
++
++    rc = log__init(&config);
++    if (rc) {
++        goto fail_log;
++    }
++    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s starting", VERSION);
++    if (db.config_file) {
++        log__printf(NULL, MOSQ_LOG_INFO, "Config loaded from %s.", db.config_file);
++    } else {
++        log__printf(NULL, MOSQ_LOG_INFO, "Using default config.");
++    }
++
++    rc = listeners__add_local(broker_config->host, broker_config->port);
++    if (rc) {
++        goto fail_listener;
++    }
++
++    rc = mux__init(listensock, listensock_count);
++    if (rc) {
++        /* Pinned poll backend owns no allocation on init failure. */
++        goto fail_listener;
++    }
++
++#ifdef WITH_BRIDGE
++    bridge__start_all();
++#endif
++
++    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s running", VERSION);
++
++    run = 1;
++    rc = mosquitto_main_loop(listensock, listensock_count);
++
++    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s terminating", VERSION);
++
++    HASH_ITER(hh_id, db.contexts_by_id, ctxt, ctxt_tmp) {
++        context__send_will(ctxt);
++    }
++    will_delay__send_all();
++
++#ifdef WITH_PERSISTENCE
++    persist__backup(true);
++#endif
++    session_expiry__remove_all();
++
++    listeners__stop();
++
++    HASH_ITER(hh_id, db.contexts_by_id, ctxt, ctxt_tmp) {
++#ifdef WITH_WEBSOCKETS
++        if (!ctxt->wsi)
++#endif
++        {
++            context__cleanup(ctxt, true);
++        }
++    }
++    HASH_ITER(hh_sock, db.contexts_by_sock, ctxt, ctxt_tmp) {
++        context__cleanup(ctxt, true);
++    }
++#ifdef WITH_BRIDGE
++    for (i = 0; i < db.bridge_count; i++) {
++        if (db.bridges[i]) {
++            context__cleanup(db.bridges[i], true);
++        }
++    }
++    mosquitto__free(db.bridges);
++#endif
++    context__free_disused();
++    /* mux__init succeeded on this path; all contexts are now released. */
++    (void)__real_mux__cleanup();
++    keepalive__cleanup();
++
++    db__close();
++
++    mosquitto_security_module_cleanup();
++
++    log__close(&config);
++    goto fail_config;
++
++fail_listener:
++    listeners__stop();
++fail_log:
++    log__close(&config);
++fail_db:
++    db__close();
++    keepalive__cleanup();
++fail_config:
++    config__cleanup(&config);
++    net__broker_cleanup();
++    room_stop_requested_cb = NULL;
+     g_room_mosq_acl = NULL;
+     g_mosq_connect_callback = NULL;
+     g_mosq_message_callback = NULL;
+diff --git a/components/mosquitto/port/include/mosq_broker.h b/components/mosquitto/port/include/mosq_broker.h
+--- a/components/mosquitto/port/include/mosq_broker.h
++++ b/components/mosquitto/port/include/mosq_broker.h
+@@ -42,28 +42,33 @@
+                                      * whenever mosquitto processes a message.
+                                      */
+     room_mosq_acl_cb_t room_acl_cb; /* Mandatory in the qualification build. */
+-    mosq_connect_cb_t handle_connect_cb; /*!< On connect callback. If configured, user function is called
+-                                     * whenever a client attempts to connect. The callback receives
+-                                     * client_id, username, password, and password length. Return 0 to
+-                                     * accept the connection, non-zero to reject it.
+-                                     */
+-};
+-
+-/**
+- * @brief Start mosquitto broker
+- *
+- * This API runs the broker in the calling thread and blocks until
+- * the mosquitto exits.
+- *
+- * @param config Mosquitto configuration structure
+- * @return int Exit code (0 on success)
+- */
+-int mosq_broker_run(struct mosq_broker_config *config);
+-
+-/**
+- * @brief Stops running broker
+- *
+- * @note After calling this API, function mosq_broker_run() unblocks and returns.
++    /* Optional local intent callback: called only by the owner, nonblocking.
++     * Caller keeps the intent storage valid until mosq_broker_run returns.
++     * Reset intent only after owner completion, before the next start. */
++    bool (*room_stop_requested_cb)(void);
++    mosq_connect_cb_t handle_connect_cb; /*!< On connect callback. If configured, user function is called
++                                     * whenever a client attempts to connect. The callback receives
++                                     * client_id, username, password, and password length. Return 0 to
++                                     * accept the connection, non-zero to reject it.
++                                     */
++};
++
++/**
++ * @brief Start mosquitto broker
++ *
++ * This API runs the broker in the calling thread and blocks until
++ * the mosquitto exits.
++ *
++ * @param config Mosquitto configuration structure
++ * @return int Exit code (0 on success)
++ */
++int mosq_broker_run(struct mosq_broker_config *config);
++
++/**
++ * @brief Stops running broker
++ *
++ * @note Owner task only in this qualification port. Other tasks signal
++ *       intent through room_stop_requested_cb using synchronized storage.
+  */
+ void mosq_broker_stop(void);
+ 
+diff --git a/components/mosquitto/mosquitto/src/loop.c b/components/mosquitto/mosquitto/src/loop.c
+--- a/components/mosquitto/mosquitto/src/loop.c
++++ b/components/mosquitto/mosquitto/src/loop.c
+@@ -60,133 +60,139 @@
+ #endif
+ extern bool flag_tree_print;
+ extern int run;
+-
+-#if defined(WITH_WEBSOCKETS) && LWS_LIBRARY_VERSION_NUMBER == 3002000
+-void lws__sul_callback(struct lws_sorted_usec_list *l)
+-{
+-}
+-
+-static struct lws_sorted_usec_list sul;
+-#endif
+-
+-static int single_publish(struct mosquitto *context, struct mosquitto_message_v5 *msg, uint32_t message_expiry)
+-{
+-	struct mosquitto_msg_store *stored;
+-	uint16_t mid;
+-
+-	stored = mosquitto__calloc(1, sizeof(struct mosquitto_msg_store));
+-	if(stored == NULL) return MOSQ_ERR_NOMEM;
+-
+-	stored->topic = msg->topic;
+-	msg->topic = NULL;
+-	stored->retain = 0;
+-	stored->payloadlen = (uint32_t)msg->payloadlen;
+-	stored->payload = mosquitto__malloc(stored->payloadlen+1);
+-	if(stored->payload == NULL){
+-		db__msg_store_free(stored);
+-		return MOSQ_ERR_NOMEM;
+-	}
+-	/* Ensure payload is always zero terminated, this is the reason for the extra byte above */
+-	((uint8_t *)stored->payload)[stored->payloadlen] = 0;
+-	memcpy(stored->payload, msg->payload, stored->payloadlen);
+-
+-	if(msg->properties){
+-		stored->properties = msg->properties;
+-		msg->properties = NULL;
+-	}
+-
+-	if(db__message_store(context, stored, message_expiry, 0, mosq_mo_broker)) return 1;
+-
+-	if(msg->qos){
+-		mid = mosquitto__mid_generate(context);
+-	}else{
+-		mid = 0;
+-	}
+-	return db__message_insert(context, mid, mosq_md_out, (uint8_t)msg->qos, 0, stored, msg->properties, true);
+-}
+-
+-
+-static void read_message_expiry_interval(mosquitto_property **proplist, uint32_t *message_expiry)
+-{
+-	mosquitto_property *p, *previous = NULL;
+-
+-	*message_expiry = 0;
+-
+-	if(!proplist) return;
+-
+-	p = *proplist;
+-	while(p){
+-		if(p->identifier == MQTT_PROP_MESSAGE_EXPIRY_INTERVAL){
+-			*message_expiry = p->value.i32;
+-			if(p == *proplist){
+-				*proplist = p->next;
+-			}else{
+-				previous->next = p->next;
+-			}
+-			property__free(&p);
+-			return;
+-
+-		}
+-		previous = p;
+-		p = p->next;
+-	}
+-}
+-
+-static void queue_plugin_msgs(void)
+-{
+-	struct mosquitto_message_v5 *msg, *tmp;
+-	struct mosquitto *context;
+-	uint32_t message_expiry;
+-
+-	DL_FOREACH_SAFE(db.plugin_msgs, msg, tmp){
+-		DL_DELETE(db.plugin_msgs, msg);
+-
+-		read_message_expiry_interval(&msg->properties, &message_expiry);
+-
+-		if(msg->clientid){
+-			HASH_FIND(hh_id, db.contexts_by_id, msg->clientid, strlen(msg->clientid), context);
+-			if(context){
+-				single_publish(context, msg, message_expiry);
+-			}
+-		}else{
+-			db__messages_easy_queue(NULL, msg->topic, (uint8_t)msg->qos, (uint32_t)msg->payloadlen, msg->payload, msg->retain, message_expiry, &msg->properties);
+-		}
+-		mosquitto__free(msg->topic);
+-		mosquitto__free(msg->payload);
+-		mosquitto_property_free_all(&msg->properties);
+-		mosquitto__free(msg->clientid);
+-		mosquitto__free(msg);
+-	}
+-}
+-
+-
+-int mosquitto_main_loop(struct mosquitto__listener_sock *listensock, int listensock_count)
+-{
+-#ifdef WITH_SYS_TREE
+-	time_t start_time = mosquitto_time();
+-#endif
+-#ifdef WITH_PERSISTENCE
+-	time_t last_backup = mosquitto_time();
+-#endif
+-#ifdef WITH_WEBSOCKETS
+-	int i;
+-#endif
+-	int rc;
+-
+-
+-#if defined(WITH_WEBSOCKETS) && LWS_LIBRARY_VERSION_NUMBER == 3002000
+-	memset(&sul, 0, sizeof(struct lws_sorted_usec_list));
+-#endif
+-
+-	db.now_s = mosquitto_time();
+-	db.now_real_s = time(NULL);
+-
+-#ifdef WITH_BRIDGE
+-	rc = bridge__register_local_connections();
+-	if(rc) return rc;
+-#endif
+-
+-	while(run){
++extern bool room_mosq_owner_should_stop(void);
++
++#if defined(WITH_WEBSOCKETS) && LWS_LIBRARY_VERSION_NUMBER == 3002000
++void lws__sul_callback(struct lws_sorted_usec_list *l)
++{
++}
++
++static struct lws_sorted_usec_list sul;
++#endif
++
++static int single_publish(struct mosquitto *context, struct mosquitto_message_v5 *msg, uint32_t message_expiry)
++{
++	struct mosquitto_msg_store *stored;
++	uint16_t mid;
++
++	stored = mosquitto__calloc(1, sizeof(struct mosquitto_msg_store));
++	if(stored == NULL) return MOSQ_ERR_NOMEM;
++
++	stored->topic = msg->topic;
++	msg->topic = NULL;
++	stored->retain = 0;
++	stored->payloadlen = (uint32_t)msg->payloadlen;
++	stored->payload = mosquitto__malloc(stored->payloadlen+1);
++	if(stored->payload == NULL){
++		db__msg_store_free(stored);
++		return MOSQ_ERR_NOMEM;
++	}
++	/* Ensure payload is always zero terminated, this is the reason for the extra byte above */
++	((uint8_t *)stored->payload)[stored->payloadlen] = 0;
++	memcpy(stored->payload, msg->payload, stored->payloadlen);
++
++	if(msg->properties){
++		stored->properties = msg->properties;
++		msg->properties = NULL;
++	}
++
++	if(db__message_store(context, stored, message_expiry, 0, mosq_mo_broker)) return 1;
++
++	if(msg->qos){
++		mid = mosquitto__mid_generate(context);
++	}else{
++		mid = 0;
++	}
++	return db__message_insert(context, mid, mosq_md_out, (uint8_t)msg->qos, 0, stored, msg->properties, true);
++}
++
++
++static void read_message_expiry_interval(mosquitto_property **proplist, uint32_t *message_expiry)
++{
++	mosquitto_property *p, *previous = NULL;
++
++	*message_expiry = 0;
++
++	if(!proplist) return;
++
++	p = *proplist;
++	while(p){
++		if(p->identifier == MQTT_PROP_MESSAGE_EXPIRY_INTERVAL){
++			*message_expiry = p->value.i32;
++			if(p == *proplist){
++				*proplist = p->next;
++			}else{
++				previous->next = p->next;
++			}
++			property__free(&p);
++			return;
++
++		}
++		previous = p;
++		p = p->next;
++	}
++}
++
++static void queue_plugin_msgs(void)
++{
++	struct mosquitto_message_v5 *msg, *tmp;
++	struct mosquitto *context;
++	uint32_t message_expiry;
++
++	DL_FOREACH_SAFE(db.plugin_msgs, msg, tmp){
++		DL_DELETE(db.plugin_msgs, msg);
++
++		read_message_expiry_interval(&msg->properties, &message_expiry);
++
++		if(msg->clientid){
++			HASH_FIND(hh_id, db.contexts_by_id, msg->clientid, strlen(msg->clientid), context);
++			if(context){
++				single_publish(context, msg, message_expiry);
++			}
++		}else{
++			db__messages_easy_queue(NULL, msg->topic, (uint8_t)msg->qos, (uint32_t)msg->payloadlen, msg->payload, msg->retain, message_expiry, &msg->properties);
++		}
++		mosquitto__free(msg->topic);
++		mosquitto__free(msg->payload);
++		mosquitto_property_free_all(&msg->properties);
++		mosquitto__free(msg->clientid);
++		mosquitto__free(msg);
++	}
++}
++
++
++int mosquitto_main_loop(struct mosquitto__listener_sock *listensock, int listensock_count)
++{
++#ifdef WITH_SYS_TREE
++	time_t start_time = mosquitto_time();
++#endif
++#ifdef WITH_PERSISTENCE
++	time_t last_backup = mosquitto_time();
++#endif
++#ifdef WITH_WEBSOCKETS
++	int i;
++#endif
++	int rc;
++
++
++#if defined(WITH_WEBSOCKETS) && LWS_LIBRARY_VERSION_NUMBER == 3002000
++	memset(&sul, 0, sizeof(struct lws_sorted_usec_list));
++#endif
++
++	db.now_s = mosquitto_time();
++	db.now_real_s = time(NULL);
++
++#ifdef WITH_BRIDGE
++	rc = bridge__register_local_connections();
++	if(rc) return rc;
++#endif
++
++	while(run){
++		/* Only the owner changes native run; no cross-task writes to it. */
++		if(room_mosq_owner_should_stop()){
++			run = 0;
++			break;
++		}
+ 		retain__expire();
+ 		queue_plugin_msgs();
+ 		context__free_disused();
