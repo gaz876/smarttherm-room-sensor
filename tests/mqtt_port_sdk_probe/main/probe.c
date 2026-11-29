@@ -8,6 +8,7 @@
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
@@ -158,6 +159,16 @@ static void disconnect_client(int fd){
     CHECK(n==0||(n<0&&(errno==ECONNRESET||errno==ECONNABORTED)));
     CHECK(close(fd)==0);
 }
+/* Let lwIP finish normal TCP teardown before comparing allocated heap. */
+static size_t settled_heap(unsigned batch){
+    const uint32_t wait_ms=2u*CONFIG_LWIP_TCP_MSL+5000u;
+    vTaskDelay(pdMS_TO_TICKS(wait_ms)+1);
+    CHECK(heap_caps_check_integrity_all(true));
+    size_t free=heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    printf("MQTT_RUNTIME_SETTLED batch=%u free=%u wait_ms=%u\n",batch,(unsigned)free,(unsigned)wait_ms);
+    fflush(stdout);
+    return free;
+}
 void app_main(void){
     CHECK(esp_netif_init()==ESP_OK);
     CHECK(esp_event_loop_create_default()==ESP_OK);
@@ -173,7 +184,8 @@ void app_main(void){
     connect_denied("fixture-anonymous",NULL,NULL);
     CHECK(atomic_load(&auth_no)>=2);
     puts("MQTT_RUNTIME_AUTH_REJECT_OK");
-    for(unsigned round=0;round<3;round++){
+    size_t baseline=0;
+    for(unsigned round=0;round<12;round++){
         int receiver=connect_ok("fixture-reader"),sender=connect_ok("fixture-sensor");
         unsigned denied=atomic_load(&acl_no);
         subscribe(receiver,other,0x80);subscribe(sender,topic,0x80);
@@ -193,10 +205,17 @@ void app_main(void){
         printf("MQTT_RUNTIME_ROUND_OK round=%u free=%u min=%u\n",round+1,
             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+        if(round==5)baseline=settled_heap(1);
+        if(round==11){
+            size_t after=settled_heap(2);
+            /* Qualification tolerance, not a proof of zero leaks. */
+            CHECK(baseline>0 && after+512u>=baseline);
+            printf("MQTT_RUNTIME_HEAP_RECOVERY_OK baseline=%u after=%u tolerance=512\n",(unsigned)baseline,(unsigned)after);
+        }
     }
-    CHECK(atomic_load(&auth_ok)==6&&atomic_load(&acl_write)==3&&
-        atomic_load(&acl_read)>=3&&atomic_load(&acl_sub)==3&&atomic_load(&acl_no)>=12);
-    puts("MQTT_RUNTIME_ACL_RECONNECT_OK rounds=3 deliveries=3");
+    CHECK(atomic_load(&auth_ok)==24&&atomic_load(&acl_write)==12&&
+        atomic_load(&acl_read)>=12&&atomic_load(&acl_sub)==12&&atomic_load(&acl_no)>=48);
+    puts("MQTT_RUNTIME_ACL_RECONNECT_OK rounds=12 deliveries=12");
     puts("MQTT_RUNTIME_PASS");fflush(stdout);
     /* Do not call cross-task mosq_broker_stop: lifecycle/race is a separate gate.
      * QEMU harness kills the isolated emulator after observing markers. */
