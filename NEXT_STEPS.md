@@ -1,3 +1,9 @@
+## 2026-11-29 — MQTT QEMU runtime panic; symbolization retry
+
+- Run 46195869528/job 141136802323, source 075b15d2f5928560180588d5674a2c4d07acaa13, completed FAILURE; full log retrieved (2054 lines, 255146 characters). Actual input and patch checks, C3 link and MQTT_RUNTIME_START_GATES_OK observed. Broker started on loopback, then load access fault on first synthetic connection; no authentication/reconnect/runtime PASS. Exact failing function not yet established; ELF not retained.
+- CI-only diagnostic change c67e00c14c092c3077fa09a96a24644ecffb093a, workflow blob 8d453cde12fbed7227c9a39ffa78712ad76e7f64; run 46209555192 observed in progress. Source pin unchanged. On panic, resolve recorded program/return addresses against matching ELF and fail job. All previous runtime gates and isolation preserved (permissions {}, standard public runner, pinned inputs, Docker network none, QEMU NIC none, no secrets/artifacts/deployment). No unchanged successful test suite rerun; retry needed for diagnosis. No production changes or dependency admission.
+- Next: inspect full log and symbolized failure, correct actual port defect in isolated source, verify auth/ACL and reconnect runtime, then freshness/lifecycle and resource qualification. Do not relax security gates. Rollback CI diagnostic by revert; leave experimental code unused.
+
 ## 2026-11-29 — MQTT runtime fixture retry
 
 - Source 075b15d2f5928560180588d5674a2c4d07acaa13, workflow bff8baf09ccb941a53966bac2e364bed2e2af45b, workflow blob 6ee907d9cbf36ca6860d642ee0f263d684e03822; run 46195869528 observed in progress. Fixture-only IPv6 correction; isolation and source pins verified. No QEMU PASS claim. Next: retrieve full job log, verify actual runtime and correct genuine defects. No firmware admission, deployment, hardware or production change.
