@@ -179,7 +179,12 @@ static void expect_listener_closed(void){
     CHECK(inet_pton(AF_INET,"127.0.0.1",&addr.sin_addr)==1);
     int fd=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);CHECK(fd>=0);
     timeout_ms(fd,2000);
-    CHECK(connect(fd,(struct sockaddr *)&addr,sizeof addr)<0 && errno==ECONNREFUSED);
+    /* Pinned lwIP maps a TCP reset, including SYN-SENT reset, to ECONNRESET.
+     * Require a failed connect with an explicit refusal/reset, never timeout. */
+    int rc=connect(fd,(struct sockaddr *)&addr,sizeof addr);
+    int connect_errno=errno;
+    CHECK(rc<0 && (connect_errno==ECONNREFUSED || connect_errno==ECONNRESET));
+    printf("MQTT_LIFECYCLE_LISTENER_CLOSED errno=%d\n",connect_errno);
     CHECK(close(fd)==0);
 }
 /* Let lwIP finish normal TCP teardown before comparing allocated heap. */
