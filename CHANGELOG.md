@@ -1,3 +1,8 @@
+## 2026-11-29 — Bounded native keepalive lifecycle correction
+
+- Diagnostic run 46209555192/job 141179945490 failed; full log 2070 lines, 256399 characters. Actual link and start gates passed. ELF symbolization identified keepalive__add, keepalive.c:124. Upstream v2.0.23 keepalive.c blob 44602b136269c9ec0c144a1c4681e86e2e805fc8 and mosquitto.c blob 50d50d26a63eaa1f4038d2827668cd72e3cf4766 confirm required init/cleanup absent from Espressif port. Added experiments/mqtt-port/keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66. Bounded timer wheel 181 entries, provisional 120s maximum; reject unsupported intervals before admission, initialize before broker processing and release after client teardown or early startup failures. Source-context application verified against pinned source and prior patches (three files, five hunks); no build/runtime PASS yet. Complete partial-start cleanup, physical memory and controller keepalive compatibility remain open. No auth or ACL weakening, loopback only; no production deployment, hardware, OTA, or main code merge.
+- Next: run isolated target test with exact patched source; verify actual auth/ACL deliveries and reconnects, then lifecycle and freshness tests. Revert patch if needed; no dependency admission yet.
+
 ## 2026-11-29 — MQTT QEMU runtime panic; symbolization retry
 
 - Run 46195869528/job 141136802323, source 075b15d2f5928560180588d5674a2c4d07acaa13, completed FAILURE; full log retrieved (2054 lines, 255146 characters). Actual input and patch checks, C3 link and MQTT_RUNTIME_START_GATES_OK observed. Broker started on loopback, then load access fault on first synthetic connection; no authentication/reconnect/runtime PASS. Exact failing function not yet established; ELF not retained.

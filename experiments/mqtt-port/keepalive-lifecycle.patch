@@ -1,0 +1,113 @@
+diff --git a/components/mosquitto/port/config.c b/components/mosquitto/port/config.c
+--- a/components/mosquitto/port/config.c
++++ b/components/mosquitto/port/config.c
+@@ -78,7 +78,8 @@
+     config->log_timestamp = true;
+     mosquitto__free(config->log_timestamp_format);
+     config->log_timestamp_format = NULL;
+-    config->max_keepalive = 0;
++    /* Bound the native timer wheel to 181 entries on this fixture. */
++    config->max_keepalive = 120;
+     config->max_packet_size = 512;
+     config->message_size_limit = 16;
+     config->max_inflight_messages = 1;
+diff --git a/components/mosquitto/port/broker.c b/components/mosquitto/port/broker.c
+--- a/components/mosquitto/port/broker.c
++++ b/components/mosquitto/port/broker.c
+@@ -174,17 +174,31 @@
+     g_mosq_connect_callback = broker_config->handle_connect_cb;
+     g_room_mosq_acl = broker_config->room_acl_cb;
+ 
+-    db.config = &config;
+-
+-    rc = db__open(&config);
++    db.config = &config;
++
++    /* Match upstream lifecycle before any client context can be admitted. */
++    rc = keepalive__init();
++    if (rc != MOSQ_ERR_SUCCESS) {
++        config__cleanup(&config);
++        net__broker_cleanup();
++        g_room_mosq_acl = NULL;
++        g_mosq_connect_callback = NULL;
++        g_mosq_message_callback = NULL;
++        db.config = NULL;
++        return rc;
++    }
++
++    rc = db__open(&config);
+     if (rc != MOSQ_ERR_SUCCESS) {
+-        log__printf(NULL, MOSQ_LOG_ERR, "Error: Couldn't open database.");
+-        return rc;
++        log__printf(NULL, MOSQ_LOG_ERR, "Error: Couldn't open database.");
++        keepalive__cleanup();
++        return rc;
+     }
+ 
+-    if (log__init(&config)) {
+-        rc = 1;
+-        return rc;
++    if (log__init(&config)) {
++        rc = 1;
++        keepalive__cleanup();
++        return rc;
+     }
+     log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s starting", VERSION);
+     if (db.config_file) {
+@@ -193,13 +207,15 @@
+         log__printf(NULL, MOSQ_LOG_INFO, "Using default config.");
+     }
+ 
+-    if (listeners__add_local(broker_config->host, broker_config->port)) {
+-        return 1;
++    if (listeners__add_local(broker_config->host, broker_config->port)) {
++        keepalive__cleanup();
++        return 1;
+     }
+ 
+-    rc = mux__init(listensock, listensock_count);
+-    if (rc) {
+-        return rc;
++    rc = mux__init(listensock, listensock_count);
++    if (rc) {
++        keepalive__cleanup();
++        return rc;
+     }
+ 
+ #ifdef WITH_BRIDGE
+@@ -247,9 +263,10 @@
+     }
+     mosquitto__free(db.bridges);
+ #endif
+-    context__free_disused();
+-
+-    db__close();
++    context__free_disused();
++    keepalive__cleanup();
++
++    db__close();
+ 
+     mosquitto_security_module_cleanup();
+ 
+diff --git a/components/mosquitto/mosquitto/src/handle_connect.c b/components/mosquitto/mosquitto/src/handle_connect.c
+--- a/components/mosquitto/mosquitto/src/handle_connect.c
++++ b/components/mosquitto/mosquitto/src/handle_connect.c
+@@ -612,9 +612,15 @@
+ 		rc = MOSQ_ERR_PROTOCOL;
+ 		goto handle_connect_error;
+ 	}
+-	keepalive__add(context);
+-
+-	if(protocol_version == PROTOCOL_VERSION_v5){
++	/* Reject unsupported intervals before indexing the bounded timer wheel. */
++	if(context->keepalive == 0 || context->keepalive > db.config->max_keepalive){
++		context->keepalive = 60;
++		rc = MOSQ_ERR_PROTOCOL;
++		goto handle_connect_error;
++	}
++	keepalive__add(context);
++
++	if(protocol_version == PROTOCOL_VERSION_v5){
+ 		rc = property__read_all(CMD_CONNECT, &context->in_packet, &properties);
+ 		if(rc) goto handle_connect_error;
+ 	}
