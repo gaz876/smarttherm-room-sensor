@@ -22,7 +22,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          source_sha=075b15d2f5928560180588d5674a2c4d07acaa13
+          source_sha=d6a6479cf95f17851c8fdc80146fa0a04e581033
           port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
           mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
           fetch_pin() {
@@ -34,7 +34,7 @@ jobs:
           fetch_pin port https://github.com/espressif/esp-protocols.git "$port_sha"
           fetch_pin upstream https://github.com/eclipse-mosquitto/mosquitto.git "$mosq_sha"
           mkdir -p "$work/input/components/mosquitto/mosquitto" "$work/input/patches" "$work/input/main"
-          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19'; do
+          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19' 'keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66'; do
             read -r name expected <<< "$pair"
             path="experiments/mqtt-port/$name"
             test "$(git -C "$work/project" rev-parse "$source_sha:$path")" = "$expected"
@@ -87,6 +87,9 @@ jobs:
             git apply --check patches/keepalive-compat.patch
             git apply patches/keepalive-compat.patch
             git apply --reverse --check patches/keepalive-compat.patch
+            git apply --check patches/keepalive-lifecycle.patch
+            git apply patches/keepalive-lifecycle.patch
+            git apply --reverse --check patches/keepalive-lifecycle.patch
             echo MQTT_PORT_PATCH_APPLY_OK
             idf.py set-target esp32c3
             idf.py build
