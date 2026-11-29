@@ -22,7 +22,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          source_sha=e601adebfbae4f96be570d9ba59f8a307edb13a9
+          source_sha=616146f3fde01074785513398e8d21e9fd18fe6d
           port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
           mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
           fetch_pin() {
@@ -34,7 +34,7 @@ jobs:
           fetch_pin port https://github.com/espressif/esp-protocols.git "$port_sha"
           fetch_pin upstream https://github.com/eclipse-mosquitto/mosquitto.git "$mosq_sha"
           mkdir -p "$work/input/components/mosquitto/mosquitto" "$work/input/patches" "$work/input/main"
-          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19' 'keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66' 'mux-lifecycle.patch cff771ab2172c9f4b1e0da82966c22908ccd0407' 'partial-start-cleanup.patch 78c9f17967b38858fb50d1a18ab31f7246444dde' 'owner-stop-intent.patch bef670a1ac4ea8a7c4075ee37f0e40ca3b401836' 'retain-init-result.patch c138c06624f546e50451f68689bd1eb7806b1989'; do
+          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19' 'keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66' 'mux-lifecycle.patch cff771ab2172c9f4b1e0da82966c22908ccd0407' 'partial-start-cleanup.patch 78c9f17967b38858fb50d1a18ab31f7246444dde' 'owner-stop-intent.patch bef670a1ac4ea8a7c4075ee37f0e40ca3b401836' 'retain-init-result.patch c138c06624f546e50451f68689bd1eb7806b1989' 'outbound-freshness.patch 9974d2ede8cea606047946d7f679f1f5aaadf005'; do
             read -r name expected <<< "$pair"
             path="experiments/mqtt-port/$name"
             test "$(git -C "$work/project" rev-parse "$source_sha:$path")" = "$expected"
@@ -54,7 +54,7 @@ jobs:
           git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
           test -z "$(find "$work/input" -type l -print -quit)"
           printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_port_probe)' > "$work/input/CMakeLists.txt"
-          for spec in '3731c819506067fa1796d7f9ec993655b2655074 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' '71536323aa42bb5b666fb4be57184fad8df3f579 tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
+          for spec in '1fe0f196c0befc8eceaf15ed925dee3e7ba574f8 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' '71536323aa42bb5b666fb4be57184fad8df3f579 tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
             read -r expected source target <<< "$spec"
             test "$(git -C "$work/project" rev-parse "$source_sha:$source")" = "$expected"
             git -C "$work/project" show "$source_sha:$source" > "$work/input/$target"
@@ -106,6 +106,9 @@ jobs:
             git apply --check patches/retain-init-result.patch
             git apply patches/retain-init-result.patch
             git apply --reverse --check patches/retain-init-result.patch
+            git apply --check patches/outbound-freshness.patch
+            git apply patches/outbound-freshness.patch
+            git apply --reverse --check patches/outbound-freshness.patch
             git apply --check patches/listener-allocation-fixture.patch
             git apply patches/listener-allocation-fixture.patch
             git apply --reverse --check patches/listener-allocation-fixture.patch
@@ -152,12 +155,16 @@ jobs:
               test "$(grep -Ec "^MQTT_OWNER_CONNECTED_STOP_OK cycle=$cycle elapsed_us=[0-9]+$" /tmp/qemu-clean.log)" = 1
               test "$(grep -Fxc "MQTT_LIFECYCLE_AUTH_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Fxc "MQTT_LIFECYCLE_DELIVERY_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
+              for gate in EXPIRED_WRITE EXPIRED_OUTBOUND FRESH_DELIVERY; do
+                test "$(grep -Fxc "MQTT_FRESHNESS_${gate}_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
+              done
               test "$(grep -Fxc "MQTT_LIFECYCLE_STOP_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Ec "^MQTT_RUNTIME_SETTLED batch=$cycle free=[0-9]+ wait_ms=[0-9]+$" /tmp/qemu-clean.log)" = 1
             done
             test "$(grep -Ec "^MQTT_LIFECYCLE_HEAP_OK baseline=[0-9]+ after=[0-9]+ tolerance=512$" /tmp/qemu-clean.log)" = 1
             test "$(grep -Ec "^MQTT_LIFECYCLE_LISTENER_CLOSED errno=[0-9]+$" /tmp/qemu-clean.log)" = 17
             test "$(grep -Fxc MQTT_FIXTURE_LISTENER_ALLOC_INJECTED /tmp/qemu-clean.log)" = 2
+            test "$(grep -Fxc MQTT_FRESHNESS_RESTART_OLD_SAMPLE_DENIED /tmp/qemu-clean.log)" = 1
             test "$(grep -Fxc MQTT_LIFECYCLE_PASS /tmp/qemu-clean.log)" = 1
             if grep -E "MQTT_RUNTIME_FAIL|Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then exit 1; fi
             echo MQTT_RUNTIME_QEMU_OK
