@@ -8,6 +8,8 @@
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "esp_heap_trace.h"
+#include <inttypes.h>
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -31,6 +33,9 @@ static atomic_uint auth_ok,auth_no,acl_no,acl_read,acl_write,acl_sub,stop_hits;
 static atomic_bool stop_armed;
 static TaskHandle_t broker_owner;
 static SemaphoreHandle_t start_gate,stopped_gate;
+/* Bounded static trace buffer outside measurement windows. */
+enum { TRACE_CAPACITY=512 };
+static heap_trace_record_t trace_records[TRACE_CAPACITY];
 
 static room_mqtt_role role_for(const char *user,const char *id){
     if(!user||!id||strcmp(user,id))return ROOM_MQTT_ROLE_NONE;
@@ -197,6 +202,30 @@ static size_t settled_heap(unsigned batch){
     fflush(stdout);
     return free;
 }
+static void trace_report(unsigned cycle){
+    CHECK(heap_trace_stop()==ESP_OK);
+    heap_trace_summary_t summary={0};
+    CHECK(heap_trace_summary(&summary)==ESP_OK);
+    size_t count=heap_trace_get_count();
+    CHECK(count<=TRACE_CAPACITY && count==summary.count);
+    printf("MQTT_HEAP_TRACE_SUMMARY cycle=%u count=%u high=%u overflow=%u alloc=%u free=%u\n",
+        cycle,(unsigned)count,(unsigned)summary.high_water_mark,(unsigned)summary.has_overflowed,
+        (unsigned)summary.total_allocations,(unsigned)summary.total_frees);
+    size_t bytes=0;
+    for(size_t i=0;i<count;i++){
+        heap_trace_record_t record={0};
+        CHECK(heap_trace_get(i,&record)==ESP_OK);
+        if(!record.address||record.freed)continue;
+        bytes+=record.size;
+        printf("MQTT_HEAP_TRACE_RECORD cycle=%u size=%u pcs=",cycle,(unsigned)record.size);
+        for(unsigned j=0;j<CONFIG_HEAP_TRACING_STACK_DEPTH;j++)
+            printf("%s%08" PRIxPTR,j?",":"",(uintptr_t)record.alloced_by[j]);
+        puts("");
+    }
+    printf("MQTT_HEAP_TRACE_END cycle=%u bytes=%u\n",cycle,(unsigned)bytes);
+    fflush(stdout);
+    CHECK(!summary.has_overflowed);
+}
 void app_main(void){
     CHECK(esp_netif_init()==ESP_OK);
     CHECK(esp_event_loop_create_default()==ESP_OK);
@@ -211,8 +240,10 @@ void app_main(void){
     CHECK(start_gate&&stopped_gate);
     CHECK(xTaskCreate(broker_task,"mqtt_fixture",12288,NULL,3,&broker_owner)==pdPASS);
     expect_listener_closed();
+    CHECK(heap_trace_init_standalone(trace_records,TRACE_CAPACITY)==ESP_OK);
     size_t baseline=0;
     for(unsigned cycle=1;cycle<=2;cycle++){
+        CHECK(heap_trace_start(HEAP_TRACE_LEAKS)==ESP_OK);
         CHECK(xSemaphoreGive(start_gate)==pdTRUE);
         unsigned rejected=atomic_load(&auth_no);
         connect_denied("fixture-sensor","fixture-sensor","synthetic-wrong");
@@ -243,6 +274,7 @@ void app_main(void){
         expect_listener_closed();
         printf("MQTT_LIFECYCLE_STOP_OK cycle=%u\n",cycle);
         size_t after=settled_heap(cycle);
+        trace_report(cycle);
         if(cycle==1)baseline=after;
         else{
             CHECK(baseline>0 && after+512u>=baseline);
