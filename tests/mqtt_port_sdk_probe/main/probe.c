@@ -31,6 +31,7 @@ static atomic_uint auth_ok,auth_no,acl_no,acl_read,acl_write,acl_sub,stop_hits;
 static atomic_bool stop_requested, expect_start_failure;
 static atomic_uint owner_polls;
 static atomic_uint fixture_now_ms, stale_write, stale_read, expiry_routed;
+static atomic_uint sensor_session, reader_session;
 static TaskHandle_t broker_owner;
 static SemaphoreHandle_t start_gate,stopped_gate;
 /* Linker wrappers belong exclusively to this synthetic fixture. One selected
@@ -110,7 +111,7 @@ static unsigned fixture_deadline(const void *payload,uint32_t len,bool *expire_o
     }
     return 0;
 }
-static int authorize(const char *user,const char *id,const char *requested,
+static int authorize(uint64_t session,const char *user,const char *id,const char *requested,
                      const void *payload,uint32_t len,uint8_t qos,bool retain,int access){
     room_mqtt_op op;
     switch(access){
@@ -120,10 +121,14 @@ static int authorize(const char *user,const char *id,const char *requested,
         default: atomic_fetch_add(&acl_no,1u);return MOSQ_ERR_ACL_DENIED;
     }
     CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
+    CHECK(session>0 && session<=UINT32_MAX);
+    room_mqtt_role role=role_for(user,id);
+    if(role==ROOM_MQTT_ROLE_SENSOR)atomic_store(&sensor_session,(unsigned)session);
+    if(role==ROOM_MQTT_ROLE_RECEIVER)atomic_store(&reader_session,(unsigned)session);
     bool advance=false;
     unsigned now=atomic_load(&fixture_now_ms);
     unsigned deadline=fixture_deadline(payload,len,&advance);
-    bool ok=requested&&(!len||payload)&&room_mqtt_policy_allow(role_for(user,id),op,
+    bool ok=requested&&(!len||payload)&&room_mqtt_policy_allow(role,op,
         (room_mqtt_span){topic,sizeof topic-1},(room_mqtt_span){requested,strlen(requested)},
         qos,retain,len,now,deadline);
     if(!ok){
@@ -353,6 +358,7 @@ void app_main(void){
     CHECK(xTaskCreate(broker_task,"mqtt_fixture",12288,NULL,3,&broker_owner)==pdPASS);
     expect_listener_closed();
     size_t baseline=0;
+    unsigned previous_sensor=0,previous_reader=0;
     for(unsigned cycle=1;cycle<=2;cycle++){
         qualify_allocation_failures(cycle);
         qualify_failed_start(cycle);
@@ -369,6 +375,8 @@ void app_main(void){
         /* No subscription survives the preceding broker lifetime. */
         publish(sender,topic,"20.0");ping(sender);quiet(receiver);
         subscribe(receiver,topic,0);
+        unsigned sid=atomic_load(&sensor_session),rid=atomic_load(&reader_session);
+        CHECK(sid>previous_sensor&&rid>previous_reader&&sid!=rid);
         quiet(receiver);
         unsigned denied=atomic_load(&acl_no);
         publish(sender,other,"21.0");ping(sender);quiet(receiver);
@@ -393,6 +401,15 @@ void app_main(void){
         ping(sender);ping(receiver);
         printf("MQTT_FRESHNESS_FRESH_DELIVERY_OK cycle=%u\n",cycle);
         printf("MQTT_LIFECYCLE_DELIVERY_OK cycle=%u\n",cycle);
+        /* Same authenticated identity, but a distinct connection lifetime. */
+        int old=sender;
+        if(cycle==1){packet(old,0xe0,NULL,0);expect_closed_client(old);sender=connect_ok("fixture-sensor");}
+        else{sender=connect_ok("fixture-sensor");expect_closed_client(old);}
+        publish(sender,topic,value);receive_value(receiver,value);ping(sender);ping(receiver);
+        unsigned renewed=atomic_load(&sensor_session);
+        CHECK(renewed>sid&&renewed>rid&&atomic_load(&reader_session)==rid);
+        previous_sensor=renewed;previous_reader=rid;
+        printf("MQTT_SESSION_RENEWAL_OK cycle=%u old=%u new=%u reader=%u\n",cycle,sid,renewed,rid);
         /* Request from the supervising task, with no further MQTT traffic. */
         int64_t requested_at=esp_timer_get_time();
         atomic_store(&stop_requested,true);
@@ -414,8 +431,8 @@ void app_main(void){
             printf("MQTT_LIFECYCLE_HEAP_OK baseline=%u after=%u tolerance=512\n",(unsigned)baseline,(unsigned)after);
         }
     }
-    CHECK(atomic_load(&auth_ok)==4 && atomic_load(&acl_write)==6 &&
-        atomic_load(&acl_read)>=2 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==4);
+    CHECK(atomic_load(&auth_ok)==6 && atomic_load(&acl_write)==8 &&
+        atomic_load(&acl_read)>=4 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==4);
     CHECK(atomic_load(&stale_write)==3 && atomic_load(&stale_read)==2 && atomic_load(&expiry_routed)==2);
     puts("MQTT_LIFECYCLE_PASS");fflush(stdout);
     /* The worker is idle; no active broker. QEMU harness ends the fixture. */
