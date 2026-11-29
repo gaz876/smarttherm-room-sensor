@@ -58,12 +58,10 @@ void *__wrap_mosquitto__realloc(void *p,size_t size){
 }
 struct mosquitto__config;
 struct mosquitto__listener_sock;
-struct mosquitto__listener;
 int __real_keepalive__init(void);
 int __real_db__open(struct mosquitto__config *);
 int __real_retain__init(void);
 int __real_mux__init(struct mosquitto__listener_sock *,int);
-int __real_net__socket_listen(struct mosquitto__listener *);
 #define STAGE_CALL(stage,expr) do { unsigned saved=active_stage, idx=allocation_index; \
     active_stage=(stage); allocation_index=0; int result=(expr); \
     active_stage=saved; allocation_index=idx; return result; } while(0)
@@ -71,7 +69,14 @@ int __wrap_keepalive__init(void){STAGE_CALL(FAULT_KEEPALIVE,__real_keepalive__in
 int __wrap_db__open(struct mosquitto__config *c){STAGE_CALL(FAULT_DB,__real_db__open(c));}
 int __wrap_retain__init(void){STAGE_CALL(FAULT_RETAIN,__real_retain__init());}
 int __wrap_mux__init(struct mosquitto__listener_sock *s,int n){STAGE_CALL(FAULT_MUX,__real_mux__init(s,n));}
-int __wrap_net__socket_listen(struct mosquitto__listener *l){STAGE_CALL(FAULT_LISTENER,__real_net__socket_listen(l));}
+/* Explicit hook in the isolated fixture copy, independent of linker wrapping. */
+bool room_fixture_fail_listener_alloc(void){
+    if(xTaskGetCurrentTaskHandle()!=broker_owner ||
+       atomic_load(&fault_selected)!=FAULT_LISTENER)return false;
+    atomic_fetch_add(&fault_hits,1u);
+    puts("MQTT_FIXTURE_LISTENER_ALLOC_INJECTED");
+    return true;
+}
 #undef STAGE_CALL
 
 static room_mqtt_role role_for(const char *user,const char *id){

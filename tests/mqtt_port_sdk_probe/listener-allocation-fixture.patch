@@ -1,0 +1,15 @@
+diff --git a/components/mosquitto/port/net__esp_tls.c b/components/mosquitto/port/net__esp_tls.c
+--- a/components/mosquitto/port/net__esp_tls.c
++++ b/components/mosquitto/port/net__esp_tls.c
+@@ -238,7 +238,10 @@
+             net__print_error(MOSQ_LOG_WARNING, "Warning: %s");
+             continue;
+         }
+-        mosq_sock_t *new_socks = mosquitto__realloc(listener->socks, sizeof(mosq_sock_t) * (size_t)(listener->sock_count + 1));
++        /* QEMU fixture only: inject at this exact allocation site. */
++        extern bool room_fixture_fail_listener_alloc(void);
++        mosq_sock_t *new_socks = room_fixture_fail_listener_alloc() ? NULL :
++            mosquitto__realloc(listener->socks, sizeof(mosq_sock_t) * (size_t)(listener->sock_count + 1));
+         if (!new_socks) {
+             log__printf(NULL, MOSQ_LOG_ERR, "Error: Out of memory.");
+             COMPAT_CLOSE(sock);
