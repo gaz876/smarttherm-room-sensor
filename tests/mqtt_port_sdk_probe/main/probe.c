@@ -32,6 +32,47 @@ static atomic_bool stop_requested, expect_start_failure;
 static atomic_uint owner_polls;
 static TaskHandle_t broker_owner;
 static SemaphoreHandle_t start_gate,stopped_gate;
+/* Linker wrappers belong exclusively to this synthetic fixture. One selected
+ * allocation fails in a named startup stage; other calls use real allocator.
+ * The owner alone accesses active_stage and allocation_index. */
+enum { FAULT_NONE, FAULT_KEEPALIVE, FAULT_DB, FAULT_RETAIN, FAULT_MUX, FAULT_LISTENER, FAULT_END };
+static atomic_uint fault_selected, fault_hits;
+static unsigned active_stage, allocation_index;
+static bool fail_allocation(void){
+    if(xTaskGetCurrentTaskHandle()!=broker_owner || !active_stage ||
+       active_stage!=atomic_load(&fault_selected))return false;
+    unsigned target=(active_stage==FAULT_DB||active_stage==FAULT_RETAIN)?2u:1u;
+    if(++allocation_index!=target)return false;
+    atomic_fetch_add(&fault_hits,1u);
+    return true;
+}
+void *__real_mosquitto__calloc(size_t,size_t);
+void *__wrap_mosquitto__calloc(size_t n,size_t size){
+    if(fail_allocation())return NULL;
+    return __real_mosquitto__calloc(n,size);
+}
+void *__real_mosquitto__realloc(void *,size_t);
+void *__wrap_mosquitto__realloc(void *p,size_t size){
+    if(fail_allocation())return NULL;
+    return __real_mosquitto__realloc(p,size);
+}
+struct mosquitto__config;
+struct mosquitto__listener_sock;
+struct mosquitto__listener;
+int __real_keepalive__init(void);
+int __real_db__open(struct mosquitto__config *);
+int __real_retain__init(void);
+int __real_mux__init(struct mosquitto__listener_sock *,int);
+int __real_net__socket_listen(struct mosquitto__listener *);
+#define STAGE_CALL(stage,expr) do { unsigned saved=active_stage, idx=allocation_index; \
+    active_stage=(stage); allocation_index=0; int result=(expr); \
+    active_stage=saved; allocation_index=idx; return result; } while(0)
+int __wrap_keepalive__init(void){STAGE_CALL(FAULT_KEEPALIVE,__real_keepalive__init());}
+int __wrap_db__open(struct mosquitto__config *c){STAGE_CALL(FAULT_DB,__real_db__open(c));}
+int __wrap_retain__init(void){STAGE_CALL(FAULT_RETAIN,__real_retain__init());}
+int __wrap_mux__init(struct mosquitto__listener_sock *s,int n){STAGE_CALL(FAULT_MUX,__real_mux__init(s,n));}
+int __wrap_net__socket_listen(struct mosquitto__listener *l){STAGE_CALL(FAULT_LISTENER,__real_net__socket_listen(l));}
+#undef STAGE_CALL
 
 static room_mqtt_role role_for(const char *user,const char *id){
     if(!user||!id||strcmp(user,id))return ROOM_MQTT_ROLE_NONE;
@@ -80,9 +121,12 @@ static void broker_task(void *unused){
     (void)unused;
     for(;;){
         CHECK(xSemaphoreTake(start_gate,portMAX_DELAY)==pdTRUE);
+        unsigned fault=atomic_load(&fault_selected);
         int rc=mosq_broker_run(&cfg);
-        CHECK(rc==(atomic_load(&expect_start_failure)?MOSQ_ERR_UNKNOWN:MOSQ_ERR_SUCCESS));
-        CHECK(atomic_load(&expect_start_failure)||atomic_load(&stop_requested));
+        int expected=fault==FAULT_LISTENER?MOSQ_ERR_UNKNOWN:
+            fault?MOSQ_ERR_NOMEM:atomic_load(&expect_start_failure)?MOSQ_ERR_UNKNOWN:MOSQ_ERR_SUCCESS;
+        CHECK(rc==expected);
+        CHECK(fault||atomic_load(&expect_start_failure)||atomic_load(&stop_requested));
         CHECK(xSemaphoreGive(stopped_gate)==pdTRUE);
     }
 }
@@ -191,6 +235,19 @@ static void expect_listener_closed(void){
 }
 /* Local bind conflict exercises real partial startup on the same owner task.
  * Keep the independently owned socket open across both rejected starts. */
+static void qualify_allocation_failures(unsigned cycle){
+    for(unsigned stage=FAULT_KEEPALIVE;stage<FAULT_END;stage++){
+        unsigned before=atomic_load(&fault_hits);
+        atomic_store(&fault_selected,stage);
+        CHECK(xSemaphoreGive(start_gate)==pdTRUE);
+        CHECK(xSemaphoreTake(stopped_gate,pdMS_TO_TICKS(4000))==pdTRUE);
+        CHECK(atomic_load(&fault_hits)==before+1);
+        atomic_store(&fault_selected,FAULT_NONE);
+        CHECK(heap_caps_check_integrity_all(true));
+        expect_listener_closed();
+        printf("MQTT_STARTUP_ALLOC_FAIL_OK cycle=%u stage=%u\n",cycle,stage);
+    }
+}
 static void qualify_failed_start(unsigned cycle){
     int holder=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);CHECK(holder>=0);
     struct sockaddr_in addr={.sin_family=AF_INET,.sin_port=htons(PORT)};
@@ -259,6 +316,7 @@ void app_main(void){
     expect_listener_closed();
     size_t baseline=0;
     for(unsigned cycle=1;cycle<=2;cycle++){
+        qualify_allocation_failures(cycle);
         qualify_failed_start(cycle);
         qualify_idle_stop(cycle);
         CHECK(xSemaphoreGive(start_gate)==pdTRUE);
