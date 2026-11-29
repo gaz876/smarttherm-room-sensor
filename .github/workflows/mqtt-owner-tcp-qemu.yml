@@ -1,0 +1,84 @@
+name: Isolated owner TCP expiry ESP32-C3
+on:
+  push:
+    branches: ['ci/mqtt-port-qualification-20261129']
+    paths: ['.github/workflows/mqtt-owner-tcp-qemu.yml']
+permissions: {}
+concurrency:
+  group: mqtt-owner-tcp-qemu
+  cancel-in-progress: true
+jobs:
+  qualify:
+    if: github.repository == 'gaz876/smarttherm-room-sensor' && github.ref == 'refs/heads/ci/mqtt-port-qualification-20261129' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Build exact public fixture and run isolated QEMU
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          source_sha=acd63d67a76ca26430fdb3535838bbfdf112a60c
+          git init -q "$work/repo"
+          git -C "$work/repo" -c credential.helper= fetch --no-tags --depth=1 https://github.com/gaz876/smarttherm-room-sensor.git "$source_sha"
+          test "$(git -C "$work/repo" rev-parse FETCH_HEAD)" = "$source_sha"
+          mkdir -p "$work/input/main"
+          for spec in \
+            '8296297daaeb3c803fdaef07c5f06b79adc23aaa src/room_measure.c' \
+            '713af78bad9e27af4e4bc40decf879e4990c92ca src/room_measure.h' \
+            'afbf55b1e55fd256d2b074911098a3f3c079c70a src/room_mqtt_sample.c' \
+            '1f1cf5b0bcaf889daa5c2b0c24f80d73fe06ae3e src/room_mqtt_sample.h' \
+            'cc9dc7317de93b38ff49a5dba98af96d3c3c4385 src/sht40.c' \
+            'd40ace0c443e6d96e7a7eaa356e491494f330395 src/sht40.h' \
+            '32c9d4bd973eadef8c181ef822ffc585f5a7992a src/room_mqtt_owner.c' \
+            'f2d6d53e17de9b6f798ac8f8df6b53dadfe8c2d8 src/room_mqtt_owner.h' \
+            'eaef61f42e02817f18c21495647ac7edfdc46600 tests/test_mqtt_tcp_portable.c'; do
+            read -r expected path <<< "$spec"
+            test "$(git -C "$work/repo" rev-parse "$source_sha:$path")" = "$expected"
+            target="$work/input/main/${path##*/}"
+            git -C "$work/repo" show "$source_sha:$path" > "$target"
+            test "$(git hash-object "$target")" = "$expected"
+            printf 'SOURCE_OK %s %s\n' "$expected" "$path"
+          done
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(owner_tcp_probe)' > "$work/input/CMakeLists.txt"
+          printf '%s\n' 'idf_component_register(SRCS "test_mqtt_tcp_portable.c" "room_mqtt_owner.c" "room_mqtt_sample.c" "room_measure.c" "sht40.c" INCLUDE_DIRS "." REQUIRES esp_netif esp_timer lwip freertos)' > "$work/input/main/CMakeLists.txt"
+          printf '%s\n' 'CONFIG_LWIP_NETIF_LOOPBACK=y' 'CONFIG_LWIP_IPV6=y' 'CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y' > "$work/input/sdkconfig.defaults"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 -o "$work/input/qemu.tar.xz" https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-riscv32-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
+          test "$(stat -c %s "$work/input/qemu.tar.xz")" = 16842920
+          (cd "$work/input"; echo '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' | sha256sum -c -)
+          image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
+          docker pull --platform linux/amd64 "$image"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{json .RepoDigests}}' "$image"
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g --mount "type=bind,source=$work/input,target=/input,readonly" -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2 "$image" bash -euo pipefail -c '
+            test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+            git -C "$IDF_PATH" diff --quiet
+            git -C "$IDF_PATH" diff --cached --quiet
+            git -C "$IDF_PATH" submodule status --recursive > /tmp/submodules.txt
+            if grep -q "^[+U-]" /tmp/submodules.txt; then exit 1; fi
+            idf.py --version
+            riscv32-esp-elf-gcc --version
+            mkdir /tmp/owner-tcp /tmp/qemu-tool
+            cp -R --no-preserve=ownership /input/. /tmp/owner-tcp/
+            cd /tmp/owner-tcp
+            idf.py set-target esp32c3
+            idf.py build
+            grep -qx "CONFIG_LWIP_NETIF_LOOPBACK=y" sdkconfig
+            grep -qx "CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y" sdkconfig
+            idf.py size
+            sha256sum build/owner_tcp_probe.elf build/owner_tcp_probe.bin
+            tar --no-same-owner --no-same-permissions -xJf /input/qemu.tar.xz -C /tmp/qemu-tool
+            export PATH="/tmp/qemu-tool/qemu/bin:$PATH"
+            qemu-system-riscv32 --version
+            rc=0
+            timeout --kill-after=5s 90s idf.py qemu --qemu-extra-args="-nic none" </dev/null > /tmp/qemu.log 2>&1 || rc=$?
+            tr -d "\r" < /tmp/qemu.log > /tmp/qemu-clean.log
+            cat /tmp/qemu-clean.log
+            test "$rc" = 0 || test "$rc" = 124
+            if grep -Eqi "Guru Meditation|assert failed|abort.*was called|Stack canary|Task watchdog got triggered|Interrupt wdt timeout" /tmp/qemu-clean.log; then exit 1; fi
+            test "$(grep -Fxc "MQTT_TCP_PORTABLE_PASS checks=9 modes=7" /tmp/qemu-clean.log)" = 1
+            echo MQTT_OWNER_TCP_C3_QEMU_PASS
+          '
