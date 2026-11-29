@@ -5,3 +5,5 @@ The standalone ESP32-C3 QEMU fixture uses the real patched broker and exact-topi
 Pinned lwIP may return ECONNRESET rather than ECONNREFUSED for a closed listener. The fixture requires an explicit failed connect with either error, never success or timeout, and emits a marker for each of three checks.
 
 Diagnostic variant: fixed 512-record standalone leak tracer (four caller frames), separate measurement window per broker lifetime through the existing 125 s settling period. Overflow fails; records contain sizes and code addresses only, resolved against the same isolated ELF. Original 512-byte settled-heap gate and all existing functional gates remain mandatory; this instrumented build changes memory layout and is not an uninstrumented qualification or production build. Prior failure remains unresolved.
+
+Candidate mux-lifecycle.patch makes normal owner-task teardown release the initialized mux after all clients are released. This must pass the existing lifecycle and heap gates; partial-start cleanup is not qualified.
