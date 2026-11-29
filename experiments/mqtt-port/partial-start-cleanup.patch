@@ -1,0 +1,617 @@
+diff --git a/components/mosquitto/port/broker.c b/components/mosquitto/port/broker.c
+--- a/components/mosquitto/port/broker.c
++++ b/components/mosquitto/port/broker.c
+@@ -26,243 +26,247 @@
+     if (net__socket_listen(listener)) {
+         return 1;
+     }
+-    listensock_count += listener->sock_count;
+-    listensock_new = mosquitto__realloc(listensock, sizeof(struct mosquitto__listener_sock) * (size_t)listensock_count);
+-    if (!listensock_new) {
+-        return 1;
+-    }
+-    listensock = listensock_new;
+-
+-    for (i = 0; i < listener->sock_count; i++) {
+-        if (listener->socks[i] == INVALID_SOCKET) {
+-            return 1;
+-        }
+-        listensock[listensock_index].sock = listener->socks[i];
+-        listensock[listensock_index].listener = listener;
+-#ifdef WITH_EPOLL
+-        listensock[listensock_index].ident = id_listener;
+-#endif
+-        listensock_index++;
+-    }
+-    return MOSQ_ERR_SUCCESS;
+-}
+-
+-static int listeners__add_local(const char *host, uint16_t port)
+-{
+-    struct mosquitto__listener *listeners;
+-    listeners = mosquitto__realloc(db.config->listeners, sizeof(struct mosquitto__listener));
+-    if (listeners == NULL) {
+-        return MOSQ_ERR_NOMEM;
+-    }
+-    memset(listeners, 0, sizeof(struct mosquitto__listener));
+-    db.config->listener_count = 0;
+-    db.config->listeners = listeners;
+-
+-    listeners = db.config->listeners;
+-
+-    listener__set_defaults(&listeners[db.config->listener_count]);
+-    listeners[db.config->listener_count].security_options.allow_anonymous = false;
+-    listeners[db.config->listener_count].max_connections = 4;
+-    listeners[db.config->listener_count].port = port;
+-    listeners[db.config->listener_count].host = mosquitto__strdup(host);
+-    if (listeners[db.config->listener_count].host == NULL) {
+-        return MOSQ_ERR_NOMEM;
+-    }
+-    if (listeners__start_single_mqtt(&listeners[db.config->listener_count])) {
+-        mosquitto__free(listeners[db.config->listener_count].host);
+-        listeners[db.config->listener_count].host = NULL;
+-        return MOSQ_ERR_UNKNOWN;
+-    }
+-    db.config->listener_count++;
+-    return MOSQ_ERR_SUCCESS;
+-}
+-
+-static void listeners__stop(void)
+-{
+-    int i;
+-
+-    for (i = 0; i < db.config->listener_count; i++) {
+-#ifdef WITH_WEBSOCKETS
+-        if (db.config->listeners[i].ws_context) {
+-            lws_context_destroy(db.config->listeners[i].ws_context);
+-        }
+-        mosquitto__free(db.config->listeners[i].ws_protocol);
+-#endif
+-    }
+-
+-    for (i = 0; i < listensock_count; i++) {
+-        if (listensock[i].sock != INVALID_SOCKET) {
+-            COMPAT_CLOSE(listensock[i].sock);
+-        }
+-    }
+-    mosquitto__free(listensock);
+-    /* Without this, mosquitto__realloc() will try to use freed memory on next mosq_broker_run() */
+-    listensock = NULL;
+-    listensock_count = 0;
+-    listensock_index = 0;
+-}
+-
+-void net__set_tls_config(esp_tls_cfg_server_t *config);
+-
+-void mosq_broker_stop(void)
+-{
+-    run = 0;
+-}
+-
+-extern mosq_message_cb_t g_mosq_message_callback;
+-extern mosq_connect_cb_t g_mosq_connect_callback;
+-extern room_mosq_acl_cb_t g_room_mosq_acl;
+-
+-/*
+- * Upstream versions differ on whether their loop invokes mux__cleanup.
+- * Defer such a request; the broker owner always releases the initialized
+- * mux exactly once after Will processing and client teardown.
+- */
+-int __real_mux__cleanup(void);
+-
+-int __wrap_mux__cleanup(void)
+-{
+-    return MOSQ_ERR_SUCCESS;
+-}
+-
+-int mosq_broker_run(struct mosq_broker_config *broker_config)
+-{
+-
+-    struct mosquitto__config config;
+-#ifdef WITH_BRIDGE
+-    int i;
+-#endif
+-    int rc;
+-    struct timeval tv;
+-    struct mosquitto *ctxt, *ctxt_tmp;
+-
+-    /* Qualification fixture only: never bind an external interface. */
+-    if (!broker_config || !broker_config->host ||
+-        strcmp(broker_config->host, "127.0.0.1") != 0 || broker_config->tls_cfg ||
+-        !broker_config->handle_connect_cb || !broker_config->room_acl_cb) {
+-        return MOSQ_ERR_INVAL;
+-    }
+-
+-    gettimeofday(&tv, NULL);
+-
+-    memset(&db, 0, sizeof(struct mosquitto_db));
+-    db.now_s = mosquitto_time();
+-    db.now_real_s = time(NULL);
+-
+-    net__broker_init();
+-
+-    config__init(&config);
+-
+-    if (broker_config->tls_cfg) {
+-        net__set_tls_config(broker_config->tls_cfg);
+-    }
+-    if (broker_config->handle_message_cb) {
+-        g_mosq_message_callback = broker_config->handle_message_cb;
+-    }
+-    g_mosq_connect_callback = broker_config->handle_connect_cb;
+-    g_room_mosq_acl = broker_config->room_acl_cb;
+-
+-    db.config = &config;
+-
+-    /* Match upstream lifecycle before any client context can be admitted. */
+-    rc = keepalive__init();
+-    if (rc != MOSQ_ERR_SUCCESS) {
+-        config__cleanup(&config);
+-        net__broker_cleanup();
+-        g_room_mosq_acl = NULL;
+-        g_mosq_connect_callback = NULL;
+-        g_mosq_message_callback = NULL;
+-        db.config = NULL;
+-        return rc;
+-    }
+-
+-    rc = db__open(&config);
+-    if (rc != MOSQ_ERR_SUCCESS) {
+-        log__printf(NULL, MOSQ_LOG_ERR, "Error: Couldn't open database.");
+-        keepalive__cleanup();
+-        return rc;
+-    }
+-
+-    if (log__init(&config)) {
+-        rc = 1;
+-        keepalive__cleanup();
+-        return rc;
+-    }
+-    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s starting", VERSION);
+-    if (db.config_file) {
+-        log__printf(NULL, MOSQ_LOG_INFO, "Config loaded from %s.", db.config_file);
+-    } else {
+-        log__printf(NULL, MOSQ_LOG_INFO, "Using default config.");
+-    }
+-
+-    if (listeners__add_local(broker_config->host, broker_config->port)) {
+-        keepalive__cleanup();
+-        return 1;
+-    }
+-
+-    rc = mux__init(listensock, listensock_count);
+-    if (rc) {
+-        keepalive__cleanup();
+-        return rc;
+-    }
+-
+-#ifdef WITH_BRIDGE
+-    bridge__start_all();
+-#endif
+-
+-    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s running", VERSION);
+-
+-    run = 1;
+-    rc = mosquitto_main_loop(listensock, listensock_count);
+-
+-    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s terminating", VERSION);
+-
+-    HASH_ITER(hh_id, db.contexts_by_id, ctxt, ctxt_tmp) {
+-        context__send_will(ctxt);
+-    }
+-    will_delay__send_all();
+-
+-#ifdef WITH_PERSISTENCE
+-    persist__backup(true);
+-#endif
+-    session_expiry__remove_all();
+-
+-    listeners__stop();
+-
+-    HASH_ITER(hh_id, db.contexts_by_id, ctxt, ctxt_tmp) {
+-#ifdef WITH_WEBSOCKETS
+-        if (!ctxt->wsi)
+-#endif
+-        {
+-            context__cleanup(ctxt, true);
+-        }
+-    }
+-    HASH_ITER(hh_sock, db.contexts_by_sock, ctxt, ctxt_tmp) {
+-        context__cleanup(ctxt, true);
+-    }
+-#ifdef WITH_BRIDGE
+-    for (i = 0; i < db.bridge_count; i++) {
+-        if (db.bridges[i]) {
+-            context__cleanup(db.bridges[i], true);
+-        }
+-    }
+-    mosquitto__free(db.bridges);
+-#endif
+-    context__free_disused();
+-    /* mux__init succeeded on this path; all contexts are now released. */
+-    (void)__real_mux__cleanup();
+-    keepalive__cleanup();
+-
+-    db__close();
+-
+-    mosquitto_security_module_cleanup();
+-
+-    log__close(&config);
+-    config__cleanup(db.config);
+-    net__broker_cleanup();
+-    g_room_mosq_acl = NULL;
+-    g_mosq_connect_callback = NULL;
+-    g_mosq_message_callback = NULL;
+-
++    listensock_new = mosquitto__realloc(listensock, sizeof(struct mosquitto__listener_sock) * (size_t)(listensock_count + listener->sock_count));
++    if (!listensock_new) {
++        return 1;
++    }
++    listensock = listensock_new;
++    listensock_count += listener->sock_count;
++
++    for (i = 0; i < listener->sock_count; i++) {
++        if (listener->socks[i] == INVALID_SOCKET) {
++            return 1;
++        }
++        listensock[listensock_index].sock = listener->socks[i];
++        listensock[listensock_index].listener = listener;
++#ifdef WITH_EPOLL
++        listensock[listensock_index].ident = id_listener;
++#endif
++        listensock_index++;
++    }
++    return MOSQ_ERR_SUCCESS;
++}
++
++static int listeners__add_local(const char *host, uint16_t port)
++{
++    struct mosquitto__listener *listeners;
++    listeners = mosquitto__realloc(db.config->listeners, sizeof(struct mosquitto__listener));
++    if (listeners == NULL) {
++        return MOSQ_ERR_NOMEM;
++    }
++    memset(listeners, 0, sizeof(struct mosquitto__listener));
++    db.config->listener_count = 0;
++    db.config->listeners = listeners;
++
++    listeners = db.config->listeners;
++
++    listener__set_defaults(&listeners[db.config->listener_count]);
++    listeners[db.config->listener_count].security_options.allow_anonymous = false;
++    listeners[db.config->listener_count].max_connections = 4;
++    listeners[db.config->listener_count].port = port;
++    listeners[db.config->listener_count].host = mosquitto__strdup(host);
++    /* Register ownership before any failure can return to the caller. */
++    db.config->listener_count = 1;
++    if (listeners[0].host == NULL) {
++        return MOSQ_ERR_NOMEM;
++    }
++    if (listeners__start_single_mqtt(&listeners[0])) {
++        return MOSQ_ERR_UNKNOWN;
++    }
++    return MOSQ_ERR_SUCCESS;
++}
++
++static void listeners__stop(void)
++{
++    int i;
++
++    for (i = 0; i < db.config->listener_count; i++) {
++#ifdef WITH_WEBSOCKETS
++        if (db.config->listeners[i].ws_context) {
++            lws_context_destroy(db.config->listeners[i].ws_context);
++        }
++        mosquitto__free(db.config->listeners[i].ws_protocol);
++#endif
++        /* Listener owns sockets; the mux input table only borrows them. */
++        struct mosquitto__listener *listener = &db.config->listeners[i];
++        for (int j = 0; j < listener->sock_count; j++) {
++            if (listener->socks[j] != INVALID_SOCKET) {
++                COMPAT_CLOSE(listener->socks[j]);
++                listener->socks[j] = INVALID_SOCKET;
++            }
++        }
++    }
++    mosquitto__free(listensock);
++    /* Without this, mosquitto__realloc() will try to use freed memory on next mosq_broker_run() */
++    listensock = NULL;
++    listensock_count = 0;
++    listensock_index = 0;
++}
++
++void net__set_tls_config(esp_tls_cfg_server_t *config);
++
++void mosq_broker_stop(void)
++{
++    run = 0;
++}
++
++extern mosq_message_cb_t g_mosq_message_callback;
++extern mosq_connect_cb_t g_mosq_connect_callback;
++extern room_mosq_acl_cb_t g_room_mosq_acl;
++
++/*
++ * Upstream versions differ on whether their loop invokes mux__cleanup.
++ * Defer such a request; the broker owner always releases the initialized
++ * mux exactly once after Will processing and client teardown.
++ */
++int __real_mux__cleanup(void);
++
++int __wrap_mux__cleanup(void)
++{
++    return MOSQ_ERR_SUCCESS;
++}
++
++int mosq_broker_run(struct mosq_broker_config *broker_config)
++{
++
++    struct mosquitto__config config;
++#ifdef WITH_BRIDGE
++    int i;
++#endif
++    int rc;
++    struct timeval tv;
++    struct mosquitto *ctxt, *ctxt_tmp;
++
++    /* Qualification fixture only: never bind an external interface. */
++    if (!broker_config || !broker_config->host ||
++        strcmp(broker_config->host, "127.0.0.1") != 0 || broker_config->tls_cfg ||
++        !broker_config->handle_connect_cb || !broker_config->room_acl_cb) {
++        return MOSQ_ERR_INVAL;
++    }
++
++    gettimeofday(&tv, NULL);
++
++    memset(&db, 0, sizeof(struct mosquitto_db));
++    db.now_s = mosquitto_time();
++    db.now_real_s = time(NULL);
++
++    net__broker_init();
++
++    config__init(&config);
++
++    if (broker_config->tls_cfg) {
++        net__set_tls_config(broker_config->tls_cfg);
++    }
++    if (broker_config->handle_message_cb) {
++        g_mosq_message_callback = broker_config->handle_message_cb;
++    }
++    g_mosq_connect_callback = broker_config->handle_connect_cb;
++    g_room_mosq_acl = broker_config->room_acl_cb;
++
++    db.config = &config;
++
++    /* Match upstream lifecycle before any client context can be admitted. */
++    rc = keepalive__init();
++    if (rc != MOSQ_ERR_SUCCESS) {
++        goto fail_config;
++    }
++
++    rc = db__open(&config);
++    if (rc != MOSQ_ERR_SUCCESS) {
++        log__printf(NULL, MOSQ_LOG_ERR, "Error: Couldn't open database.");
++        goto fail_db;
++    }
++
++    rc = log__init(&config);
++    if (rc) {
++        goto fail_log;
++    }
++    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s starting", VERSION);
++    if (db.config_file) {
++        log__printf(NULL, MOSQ_LOG_INFO, "Config loaded from %s.", db.config_file);
++    } else {
++        log__printf(NULL, MOSQ_LOG_INFO, "Using default config.");
++    }
++
++    rc = listeners__add_local(broker_config->host, broker_config->port);
++    if (rc) {
++        goto fail_listener;
++    }
++
++    rc = mux__init(listensock, listensock_count);
++    if (rc) {
++        /* Pinned poll backend owns no allocation on init failure. */
++        goto fail_listener;
++    }
++
++#ifdef WITH_BRIDGE
++    bridge__start_all();
++#endif
++
++    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s running", VERSION);
++
++    run = 1;
++    rc = mosquitto_main_loop(listensock, listensock_count);
++
++    log__printf(NULL, MOSQ_LOG_INFO, "mosquitto version %s terminating", VERSION);
++
++    HASH_ITER(hh_id, db.contexts_by_id, ctxt, ctxt_tmp) {
++        context__send_will(ctxt);
++    }
++    will_delay__send_all();
++
++#ifdef WITH_PERSISTENCE
++    persist__backup(true);
++#endif
++    session_expiry__remove_all();
++
++    listeners__stop();
++
++    HASH_ITER(hh_id, db.contexts_by_id, ctxt, ctxt_tmp) {
++#ifdef WITH_WEBSOCKETS
++        if (!ctxt->wsi)
++#endif
++        {
++            context__cleanup(ctxt, true);
++        }
++    }
++    HASH_ITER(hh_sock, db.contexts_by_sock, ctxt, ctxt_tmp) {
++        context__cleanup(ctxt, true);
++    }
++#ifdef WITH_BRIDGE
++    for (i = 0; i < db.bridge_count; i++) {
++        if (db.bridges[i]) {
++            context__cleanup(db.bridges[i], true);
++        }
++    }
++    mosquitto__free(db.bridges);
++#endif
++    context__free_disused();
++    /* mux__init succeeded on this path; all contexts are now released. */
++    (void)__real_mux__cleanup();
++    keepalive__cleanup();
++
++    db__close();
++
++    mosquitto_security_module_cleanup();
++
++    log__close(&config);
++    goto fail_config;
++
++fail_listener:
++    listeners__stop();
++fail_log:
++    log__close(&config);
++fail_db:
++    db__close();
++    keepalive__cleanup();
++fail_config:
++    config__cleanup(&config);
++    net__broker_cleanup();
++    g_room_mosq_acl = NULL;
++    g_mosq_connect_callback = NULL;
++    g_mosq_message_callback = NULL;
++    db.config = NULL;
++    run = 0;
+     return rc;
+ }
+diff --git a/components/mosquitto/port/net__esp_tls.c b/components/mosquitto/port/net__esp_tls.c
+--- a/components/mosquitto/port/net__esp_tls.c
++++ b/components/mosquitto/port/net__esp_tls.c
+@@ -238,61 +238,69 @@
+             net__print_error(MOSQ_LOG_WARNING, "Warning: %s");
+             continue;
+         }
+-        listener->sock_count++;
+-        listener->socks = mosquitto__realloc(listener->socks, sizeof(mosq_sock_t) * (size_t)listener->sock_count);
+-        if (!listener->socks) {
+-            log__printf(NULL, MOSQ_LOG_ERR, "Error: Out of memory.");
+-            freeaddrinfo(ainfo);
+-            COMPAT_CLOSE(sock);
+-            return MOSQ_ERR_NOMEM;
+-        }
+-        listener->socks[listener->sock_count - 1] = sock;
+-
+-#ifndef WIN32
+-        ss_opt = 1;
+-        /* Unimportant if this fails */
+-        (void)setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &ss_opt, sizeof(ss_opt));
+-#endif
+-#ifdef IPV6_V6ONLY
+-        ss_opt = 1;
+-        (void)setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, &ss_opt, sizeof(ss_opt));
+-#endif
+-
+-        if (net__socket_nonblock(&sock)) {
+-            freeaddrinfo(ainfo);
+-            mosquitto__free(listener->socks);
+-            return 1;
+-        }
+-
+-        if (listener->bind_interface) {
+-            log__printf(NULL, MOSQ_LOG_ERR, "Error: listener->bind_interface is not supported");
+-            return 1;
+-        }
+-
+-        if (bind(sock, rp->ai_addr, rp->ai_addrlen) == -1) {
+-            net__print_error(MOSQ_LOG_ERR, "Error: %s");
+-            COMPAT_CLOSE(sock);
+-            freeaddrinfo(ainfo);
+-            mosquitto__free(listener->socks);
+-            return 1;
+-        }
+-
+-        if (listen(sock, 100) == -1) {
+-            net__print_error(MOSQ_LOG_ERR, "Error: %s");
+-            freeaddrinfo(ainfo);
+-            COMPAT_CLOSE(sock);
+-            mosquitto__free(listener->socks);
+-            return 1;
+-        }
+-    }
+-    freeaddrinfo(ainfo);
+-
+-    if (listener->bind_interface) {
+-        mosquitto__free(listener->socks);
+-        return 1;
+-    }
+-
+-    return 0;
++        mosq_sock_t *new_socks = mosquitto__realloc(listener->socks, sizeof(mosq_sock_t) * (size_t)(listener->sock_count + 1));
++        if (!new_socks) {
++            log__printf(NULL, MOSQ_LOG_ERR, "Error: Out of memory.");
++            COMPAT_CLOSE(sock);
++            rc = MOSQ_ERR_NOMEM;
++            goto fail;
++        }
++        listener->socks = new_socks;
++        listener->socks[listener->sock_count++] = sock;
++
++#ifndef WIN32
++        ss_opt = 1;
++        /* Unimportant if this fails */
++        (void)setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &ss_opt, sizeof(ss_opt));
++#endif
++#ifdef IPV6_V6ONLY
++        ss_opt = 1;
++        (void)setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, &ss_opt, sizeof(ss_opt));
++#endif
++
++        if (net__socket_nonblock(&sock)) {
++            /* nonblock closes the failed socket and marks it invalid. */
++            listener->socks[listener->sock_count - 1] = sock;
++            rc = MOSQ_ERR_ERRNO;
++            goto fail;
++        }
++
++        if (listener->bind_interface) {
++            log__printf(NULL, MOSQ_LOG_ERR, "Error: listener->bind_interface is not supported");
++            rc = MOSQ_ERR_INVAL;
++            goto fail;
++        }
++
++        if (bind(sock, rp->ai_addr, rp->ai_addrlen) == -1) {
++            net__print_error(MOSQ_LOG_ERR, "Error: %s");
++            rc = MOSQ_ERR_ERRNO;
++            goto fail;
++        }
++
++        if (listen(sock, 100) == -1) {
++            net__print_error(MOSQ_LOG_ERR, "Error: %s");
++            rc = MOSQ_ERR_ERRNO;
++            goto fail;
++        }
++    }
++    if (listener->bind_interface) {
++        rc = MOSQ_ERR_INVAL;
++        goto fail;
++    }
++    freeaddrinfo(ainfo);
++    return 0;
++
++fail:
++    freeaddrinfo(ainfo);
++    for (int i = 0; i < listener->sock_count; i++) {
++        if (listener->socks[i] != INVALID_SOCKET) {
++            COMPAT_CLOSE(listener->socks[i]);
++        }
++    }
++    mosquitto__free(listener->socks);
++    listener->socks = NULL;
++    listener->sock_count = 0;
++    return rc;
+ }
+ 
+ /* Creates a socket and listens on port 'port'.

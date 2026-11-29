@@ -28,7 +28,7 @@ static const char topic[]="fixture/room/value";
 static const char other[]="fixture/room/other";
 static const char fixture_password[]="synthetic-fixture-only";
 static atomic_uint auth_ok,auth_no,acl_no,acl_read,acl_write,acl_sub,stop_hits;
-static atomic_bool stop_armed;
+static atomic_bool stop_armed, expect_start_failure;
 static TaskHandle_t broker_owner;
 static SemaphoreHandle_t start_gate,stopped_gate;
 
@@ -79,7 +79,8 @@ static void broker_task(void *unused){
     (void)unused;
     for(;;){
         CHECK(xSemaphoreTake(start_gate,portMAX_DELAY)==pdTRUE);
-        CHECK(mosq_broker_run(&cfg)==MOSQ_ERR_SUCCESS);
+        int rc=mosq_broker_run(&cfg);
+        CHECK(rc==(atomic_load(&expect_start_failure)?MOSQ_ERR_UNKNOWN:MOSQ_ERR_SUCCESS));
         CHECK(!atomic_load(&stop_armed));
         CHECK(xSemaphoreGive(stopped_gate)==pdTRUE);
     }
@@ -187,6 +188,27 @@ static void expect_listener_closed(void){
     printf("MQTT_LIFECYCLE_LISTENER_CLOSED errno=%d\n",connect_errno);
     CHECK(close(fd)==0);
 }
+/* Local bind conflict exercises real partial startup on the same owner task.
+ * Keep the independently owned socket open across both rejected starts. */
+static void qualify_failed_start(unsigned cycle){
+    int holder=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);CHECK(holder>=0);
+    struct sockaddr_in addr={.sin_family=AF_INET,.sin_port=htons(PORT)};
+    CHECK(inet_pton(AF_INET,"127.0.0.1",&addr.sin_addr)==1);
+    CHECK(bind(holder,(struct sockaddr *)&addr,sizeof addr)==0);
+    CHECK(listen(holder,1)==0);
+    atomic_store(&expect_start_failure,true);
+    for(unsigned attempt=1;attempt<=2;attempt++){
+        CHECK(xSemaphoreGive(start_gate)==pdTRUE);
+        CHECK(xSemaphoreTake(stopped_gate,pdMS_TO_TICKS(10000))==pdTRUE);
+        struct sockaddr_in actual={0};socklen_t len=sizeof actual;
+        CHECK(getsockname(holder,(struct sockaddr *)&actual,&len)==0);
+        CHECK(actual.sin_port==htons(PORT)&&actual.sin_addr.s_addr==addr.sin_addr.s_addr);
+        printf("MQTT_PARTIAL_START_OK cycle=%u attempt=%u\n",cycle,attempt);
+    }
+    atomic_store(&expect_start_failure,false);
+    CHECK(close(holder)==0);
+    expect_listener_closed();
+}
 /* Let lwIP finish normal TCP teardown before comparing allocated heap. */
 static size_t settled_heap(unsigned batch){
     const uint32_t wait_ms=2u*CONFIG_LWIP_TCP_MSL+5000u;
@@ -213,6 +235,7 @@ void app_main(void){
     expect_listener_closed();
     size_t baseline=0;
     for(unsigned cycle=1;cycle<=2;cycle++){
+        qualify_failed_start(cycle);
         CHECK(xSemaphoreGive(start_gate)==pdTRUE);
         unsigned rejected=atomic_load(&auth_no);
         connect_denied("fixture-sensor","fixture-sensor","synthetic-wrong");
