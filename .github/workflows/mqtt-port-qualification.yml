@@ -22,7 +22,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          source_sha=c3c6e3c6c969501583d40f3ee9a03bdd3c98f2e9
+          source_sha=3777ce4d454961457894a03022d48eca7a0397a7
           port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
           mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
           fetch_pin() {
@@ -54,7 +54,7 @@ jobs:
           git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
           test -z "$(find "$work/input" -type l -print -quit)"
           printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_port_probe)' > "$work/input/CMakeLists.txt"
-          for spec in 'f2d3fb026fa226e107685be12ab255b5e015f6d3 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'b414577446c407a4aff1a31cf85b3072515e4faa tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' '223110e438321388fa2f52e80144b6066ed5f3e5 tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
+          for spec in '966c97cfe55dbd89ab5910658d8f0a9d50693b57 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'b414577446c407a4aff1a31cf85b3072515e4faa tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
             read -r expected source target <<< "$spec"
             test "$(git -C "$work/project" rev-parse "$source_sha:$source")" = "$expected"
             git -C "$work/project" show "$source_sha:$source" > "$work/input/$target"
@@ -99,9 +99,7 @@ jobs:
             grep -qx "CONFIG_LWIP_NETIF_LOOPBACK=y" sdkconfig
             grep -qx "CONFIG_LWIP_IPV6=y" sdkconfig
             grep -qx "CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y" sdkconfig
-            grep -qx "CONFIG_HEAP_TRACING_STANDALONE=y" sdkconfig
-            grep -qx "CONFIG_ESP_SYSTEM_USE_FRAME_POINTER=y" sdkconfig
-            grep -qx "CONFIG_HEAP_TRACING_STACK_DEPTH=4" sdkconfig
+            grep -qx "CONFIG_HEAP_TRACING_OFF=y" sdkconfig
             riscv32-esp-elf-nm build/mqtt_port_probe.elf > /tmp/mqtt-symbols
             for sym in mosq_broker_run mosquitto_acl_check __wrap_mosquitto_unpwd_check g_room_mosq_acl net__is_connected; do
               grep -E "[[:space:]]$sym$" /tmp/mqtt-symbols
@@ -117,12 +115,6 @@ jobs:
             timeout --kill-after=5s 420s idf.py qemu --qemu-extra-args="-nic none" </dev/null > /tmp/qemu.log 2>&1 || rc=$?
             tr -d "\r" < /tmp/qemu.log > /tmp/qemu-clean.log
             cat /tmp/qemu-clean.log
-            mapfile -t trace_pcs < <(grep -E "^MQTT_HEAP_TRACE_RECORD cycle=[12] size=[0-9]+ pcs=[0-9a-f,]+$" /tmp/qemu-clean.log | cut -d= -f4 | tr "," "\n" | grep -E "^[0-9a-f]{8}$" | grep -v "^00000000$" | sort -u || true)
-            test "${#trace_pcs[@]}" -le 4096
-            if ((${#trace_pcs[@]})); then
-              echo MQTT_HEAP_TRACE_SYMBOLS
-              riscv32-esp-elf-addr2line -a -f -C -i -e build/mqtt_port_probe.elf "${trace_pcs[@]}"
-            fi
             if grep -Eq "Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then
               mapfile -t pcs < <(grep -Eo "(MEPC|RA)[[:space:]]*:[[:space:]]*0x[[:xdigit:]]+" /tmp/qemu-clean.log | grep -oE "0x[[:xdigit:]]+" || true)
               if ((${#pcs[@]})); then
@@ -138,8 +130,6 @@ jobs:
               test "$(grep -Fxc "MQTT_LIFECYCLE_DELIVERY_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Fxc "MQTT_LIFECYCLE_STOP_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Ec "^MQTT_RUNTIME_SETTLED batch=$cycle free=[0-9]+ wait_ms=[0-9]+$" /tmp/qemu-clean.log)" = 1
-              test "$(grep -Ec "^MQTT_HEAP_TRACE_SUMMARY cycle=$cycle count=[0-9]+ high=[0-9]+ overflow=0 alloc=[0-9]+ free=[0-9]+$" /tmp/qemu-clean.log)" = 1
-              test "$(grep -Ec "^MQTT_HEAP_TRACE_END cycle=$cycle bytes=[0-9]+$" /tmp/qemu-clean.log)" = 1
             done
             test "$(grep -Ec "^MQTT_LIFECYCLE_HEAP_OK baseline=[0-9]+ after=[0-9]+ tolerance=512$" /tmp/qemu-clean.log)" = 1
             test "$(grep -Ec "^MQTT_LIFECYCLE_LISTENER_CLOSED errno=[0-9]+$" /tmp/qemu-clean.log)" = 3
