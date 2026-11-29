@@ -1,3 +1,7 @@
+## 2026-11-29 — Cooperative heap diagnosis work unit claimed
+
+- Work unit mqtt-heap-trace-29cc315f; source parent 29cc315f5b26fafb357dfc6cc1165efbff5dfb1c, CI 32b3ef103a892c9e89ea731fd1ac2d146bf1a0e1. Reconciled previous journal-only changes and accepted handoff. Scope: isolated trace of outstanding allocations during broker lifecycle; preserve previous failed 512-byte gate, no production changes, no dependency admission. Other writers should defer until next verified handoff. Cooperative claim only, not a session lock. If refs move unexpectedly, stop publication and reconcile. No result or test launch claimed.
+
 ## 2026-11-29 — Reconciled writer checkpoint; lifecycle heap gate FAIL
 
 - Public source HEAD c01d144f73b9b4d86115cf35a65898b94e153c03 before this checkpoint: two linear commits after f1fd254820a546a30ad25ac0bd74af04296243cc, fixture correction d37b1f95433fc45d924d28718c13b63ef139e4e3 and journal update. CI HEAD 32b3ef103a892c9e89ea731fd1ac2d146bf1a0e1: one linear commit after 212977f64c52fbd6e9b0ddf5b1a944e7300e5226. No divergent history, missing files or conflicting code changes observed. Preserve both changes; no reset, force-push or duplicate retry. No active public Actions run or open MQTT PR observed at inventory time.
