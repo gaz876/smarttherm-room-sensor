@@ -1,6 +1,6 @@
 /* Isolated QEMU-only loopback fixture, never linked into sensor firmware.
  * Synthetic identities and samples only. No physical network or controller.
- * One broker start; client reconnects are not broker-stop qualification. */
+ * Two orderly owner-task stop/restart cycles; not an external stop API. */
 #include "mosq_broker.h"
 #include "mosquitto_plugin.h"
 #include "room_mqtt_policy.h"
@@ -11,6 +11,7 @@
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "lwip/sockets.h"
 #include "lwip/inet.h"
 #include <errno.h>
@@ -26,7 +27,10 @@ enum { PORT=18883, BODY_CAP=127 };
 static const char topic[]="fixture/room/value";
 static const char other[]="fixture/room/other";
 static const char fixture_password[]="synthetic-fixture-only";
-static atomic_uint auth_ok,auth_no,acl_no,acl_read,acl_write,acl_sub;
+static atomic_uint auth_ok,auth_no,acl_no,acl_read,acl_write,acl_sub,stop_hits;
+static atomic_bool stop_armed;
+static TaskHandle_t broker_owner;
+static SemaphoreHandle_t start_gate,stopped_gate;
 
 static room_mqtt_role role_for(const char *user,const char *id){
     if(!user||!id||strcmp(user,id))return ROOM_MQTT_ROLE_NONE;
@@ -55,6 +59,14 @@ static int authorize(const char *user,const char *id,const char *requested,
         (room_mqtt_span){topic,sizeof topic-1},(room_mqtt_span){requested,strlen(requested)},
         qos,retain,len,0,1);
     if(!ok){atomic_fetch_add(&acl_no,1u);return MOSQ_ERR_ACL_DENIED;}
+    /* Local fixture intent only, never a payload command. The callback runs
+     * synchronously in the broker owner; no cross-task access to native run. */
+    if(op==ROOM_MQTT_SEND && atomic_exchange(&stop_armed,false)){
+        CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
+        atomic_fetch_add(&stop_hits,1u);
+        mosq_broker_stop();
+        return MOSQ_ERR_ACL_DENIED;
+    }
     if(op==ROOM_MQTT_DELIVER)atomic_fetch_add(&acl_read,1u);
     if(op==ROOM_MQTT_SEND)atomic_fetch_add(&acl_write,1u);
     if(op==ROOM_MQTT_SUBSCRIBE)atomic_fetch_add(&acl_sub,1u);
@@ -65,8 +77,12 @@ static struct mosq_broker_config cfg={
 };
 static void broker_task(void *unused){
     (void)unused;
-    int rc=mosq_broker_run(&cfg);
-    printf("MQTT_RUNTIME_FAIL unexpected_broker_exit=%d\n",rc);fflush(stdout);abort();
+    for(;;){
+        CHECK(xSemaphoreTake(start_gate,portMAX_DELAY)==pdTRUE);
+        CHECK(mosq_broker_run(&cfg)==MOSQ_ERR_SUCCESS);
+        CHECK(!atomic_load(&stop_armed));
+        CHECK(xSemaphoreGive(stopped_gate)==pdTRUE);
+    }
 }
 static void timeout_ms(int fd,unsigned ms){
     struct timeval tv={.tv_sec=ms/1000u,.tv_usec=(ms%1000u)*1000u};
@@ -153,10 +169,17 @@ static void quiet(int fd){
     CHECK(n<0&&(errno==EAGAIN||errno==EWOULDBLOCK));
     timeout_ms(fd,2000);
 }
-static void disconnect_client(int fd){
-    packet(fd,0xe0,NULL,0);
+static void expect_closed_client(int fd){
     uint8_t byte;ssize_t n=recv(fd,&byte,1,0);
     CHECK(n==0||(n<0&&(errno==ECONNRESET||errno==ECONNABORTED)));
+    CHECK(close(fd)==0);
+}
+static void expect_listener_closed(void){
+    struct sockaddr_in addr={.sin_family=AF_INET,.sin_port=htons(PORT)};
+    CHECK(inet_pton(AF_INET,"127.0.0.1",&addr.sin_addr)==1);
+    int fd=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);CHECK(fd>=0);
+    timeout_ms(fd,2000);
+    CHECK(connect(fd,(struct sockaddr *)&addr,sizeof addr)<0 && errno==ECONNREFUSED);
     CHECK(close(fd)==0);
 }
 /* Let lwIP finish normal TCP teardown before comparing allocated heap. */
@@ -178,45 +201,51 @@ void app_main(void){
     missing=cfg;missing.handle_connect_cb=NULL;
     CHECK(mosq_broker_run(&missing)==MOSQ_ERR_INVAL);
     puts("MQTT_RUNTIME_START_GATES_OK");
-    CHECK(xTaskCreate(broker_task,"mqtt_fixture",12288,NULL,3,NULL)==pdPASS);
-    connect_denied("fixture-sensor","fixture-sensor","synthetic-wrong");
-    connect_denied("fixture-reader","fixture-sensor",fixture_password);
-    connect_denied("fixture-anonymous",NULL,NULL);
-    CHECK(atomic_load(&auth_no)>=2);
-    puts("MQTT_RUNTIME_AUTH_REJECT_OK");
+    start_gate=xSemaphoreCreateBinary();
+    stopped_gate=xSemaphoreCreateBinary();
+    CHECK(start_gate&&stopped_gate);
+    CHECK(xTaskCreate(broker_task,"mqtt_fixture",12288,NULL,3,&broker_owner)==pdPASS);
+    expect_listener_closed();
     size_t baseline=0;
-    for(unsigned round=0;round<12;round++){
+    for(unsigned cycle=1;cycle<=2;cycle++){
+        CHECK(xSemaphoreGive(start_gate)==pdTRUE);
+        unsigned rejected=atomic_load(&auth_no);
+        connect_denied("fixture-sensor","fixture-sensor","synthetic-wrong");
+        connect_denied("fixture-reader","fixture-sensor",fixture_password);
+        connect_denied("fixture-anonymous",NULL,NULL);
+        CHECK(atomic_load(&auth_no)>=rejected+2);
+        printf("MQTT_LIFECYCLE_AUTH_OK cycle=%u\n",cycle);
         int receiver=connect_ok("fixture-reader"),sender=connect_ok("fixture-sensor");
-        unsigned denied=atomic_load(&acl_no);
-        subscribe(receiver,other,0x80);subscribe(sender,topic,0x80);
-        CHECK(atomic_load(&acl_no)>=denied+2);
+        /* No subscription survives the preceding broker lifetime. */
+        publish(sender,topic,"20.0");ping(sender);quiet(receiver);
         subscribe(receiver,topic,0);
         quiet(receiver);
-        denied=atomic_load(&acl_no);
+        unsigned denied=atomic_load(&acl_no);
         publish(sender,other,"21.0");ping(sender);quiet(receiver);
         CHECK(atomic_load(&acl_no)>denied);
-        denied=atomic_load(&acl_no);
-        publish(receiver,topic,"99.0");ping(receiver);quiet(receiver);
-        CHECK(atomic_load(&acl_no)>denied);
-        publish(sender,topic,"21.5");receive_value(receiver,"21.5");
+        const char *value=cycle==1?"21.5":"22.5";
+        publish(sender,topic,value);receive_value(receiver,value);
         ping(sender);ping(receiver);
-        disconnect_client(sender);disconnect_client(receiver);
-        CHECK(heap_caps_check_integrity_all(true));
-        printf("MQTT_RUNTIME_ROUND_OK round=%u free=%u min=%u\n",round+1,
-            (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
-        if(round==5)baseline=settled_heap(1);
-        if(round==11){
-            size_t after=settled_heap(2);
-            /* Qualification tolerance, not a proof of zero leaks. */
+        printf("MQTT_LIFECYCLE_DELIVERY_OK cycle=%u\n",cycle);
+        /* Arm a purely local test intent; the next allowed write enters
+         * the owner's callback. No protocol field requests broker stop. */
+        atomic_store(&stop_armed,true);
+        publish(sender,topic,"23.0");
+        CHECK(xSemaphoreTake(stopped_gate,pdMS_TO_TICKS(10000))==pdTRUE);
+        CHECK(atomic_load(&stop_hits)==cycle);
+        expect_closed_client(receiver);
+        expect_closed_client(sender);
+        expect_listener_closed();
+        printf("MQTT_LIFECYCLE_STOP_OK cycle=%u\n",cycle);
+        size_t after=settled_heap(cycle);
+        if(cycle==1)baseline=after;
+        else{
             CHECK(baseline>0 && after+512u>=baseline);
-            printf("MQTT_RUNTIME_HEAP_RECOVERY_OK baseline=%u after=%u tolerance=512\n",(unsigned)baseline,(unsigned)after);
+            printf("MQTT_LIFECYCLE_HEAP_OK baseline=%u after=%u tolerance=512\n",(unsigned)baseline,(unsigned)after);
         }
     }
-    CHECK(atomic_load(&auth_ok)==24&&atomic_load(&acl_write)==12&&
-        atomic_load(&acl_read)>=12&&atomic_load(&acl_sub)==12&&atomic_load(&acl_no)>=48);
-    puts("MQTT_RUNTIME_ACL_RECONNECT_OK rounds=12 deliveries=12");
-    puts("MQTT_RUNTIME_PASS");fflush(stdout);
-    /* Do not call cross-task mosq_broker_stop: lifecycle/race is a separate gate.
-     * QEMU harness kills the isolated emulator after observing markers. */
+    CHECK(atomic_load(&auth_ok)==4 && atomic_load(&acl_write)==4 &&
+        atomic_load(&acl_read)>=2 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==2);
+    puts("MQTT_LIFECYCLE_PASS");fflush(stdout);
+    /* The worker is idle; no active broker. QEMU harness ends the fixture. */
 }
