@@ -1,3 +1,8 @@
+## 2026-11-30 — Boot-bound MQTT exchange QEMU PASS
+
+- Run 46380606745/job 141718534381 SUCCESS, all three steps. Full log 2128 lines / 262602 characters retrieved. CI d7845b85ce0903767067a5b1c498d2b2d93e02fa, source f6007ebaa1e5884d4b93dd6de28fb3c037fff93f. Actual 19-input, patch, link and MQTT_EXCHANGE_C3_QEMU_PASS markers. POWERON and one RTC_SW_CPU_RST; roundtrip and receiver-local expiry at epochs 1 and 2; MQTT_EXCHANGE_PREVIOUS_BOOT_DENIED and MQTT_EXCHANGE_RESET_QEMU_PASS. IDF 6.1.1, GCC 15.2.0, QEMU 9.2.2. ELF 82cf8afa4cb7d713086b58ba2ac318b7d6541f8a971164977f9b461eaea10cb0, BIN 22be097451f5357531674fa1f9ffdec1fd825ba78d001f385aa92dac5607afc9 (log-only hashes, zero artifacts). Metadata read only. CMake component warnings and absent .git metadata remain; no runtime panic observed. No unchanged build repeated.
+- Scope: real loopback broker with synthetic peer roles in one QEMU instance; shared boot epoch, supervisor-supplied binding and synthetic acquisition. Not proof of independent peer identity, physical hardware, production transport or controller integration. Next: independent boot mapping, reconnect/expiry and controller interface compatibility. No production changes or activation.
+
 ## 2026-11-30 — Boot-bound MQTT exchange fixture patch corrected; retry launched
 
 - Run 46379957533/job 141716425885 FAILED before compilation. Full 420-line/41604-character log read. Exact error: patch failed components/mosquitto/port/config.c:80; patch does not apply. Pinned ESP-IDF image activated, IDF 6.1.1 and GCC 15.2.0 reported. No new target compile/runtime result.
