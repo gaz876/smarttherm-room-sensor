@@ -1,0 +1,153 @@
+name: Isolated sensor single measurement owner target build
+on:
+  push:
+    branches: ['ci/mqtt-port-qualification-20261129']
+    paths: ['.github/workflows/sensor-owner-build.yml']
+permissions: {}
+concurrency:
+  group: sensor-owner-build
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.repository == 'gaz876/smarttherm-room-sensor' && github.ref == 'refs/heads/ci/mqtt-port-qualification-20261129' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Compile exact public sensor runtime with network disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null LC_ALL=C
+          source_sha=316c994d634549aaef2d0fa7689edfe5bcc655e1
+          image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          git init -q "$work/repo"
+          git -C "$work/repo" -c credential.helper= fetch --no-tags --depth=1 https://github.com/gaz876/smarttherm-room-sensor.git "$source_sha"
+          test "$(git -C "$work/repo" rev-parse FETCH_HEAD)" = "$source_sha"
+          cat > "$work/expected" <<'MANIFEST'
+          00988e22e55d32a8fbb49df24f198c1b63191b8d main/room_http_backend.h
+          0449024abccb96c1429b9cfc2590a7659289d124 src/room_memory_probe.h
+          0911fa3312e6cf254afd8b66f4308b968796a238 main/room_network_owner.h
+          0a046622e7fcbbd7f73af17e5815936f423a769f main/room_wifi_apsta_link.c
+          0cdd7c40188560e2a57ab67447e42c58514bea6c src/room_peer_binding.h
+          10ec1b08c0d68f6a0dbc993d3bd4510d02c225eb main/room_wifi_identity_provider.h
+          1569cd043490eb8fc8eb0da452a89d552da758cc main/room_http_idf_peer.h
+          189d0ead0151b967dd9756f74d65573592c91030 main/room_wifi_secure_store.c
+          1b89623954ac693078cf51b905bf52d5a8ebeb86 src/room_apsta_events.h
+          1d6dc2d75613dbcaaf54aa8bebd92b0164eaf6fa src/room_setup_lifecycle.h
+          1f1cf5b0bcaf889daa5c2b0c24f80d73fe06ae3e src/room_mqtt_sample.h
+          26a83193113b5581ad0e886c6e432b166d9c1ebe src/room_http_peer_guard.h
+          28f97afd619a4feb60f40c4bc2ee98cf2853c050 src/room_http_async.h
+          2a093fcdec820a59b360003ef16128aa8d771745 main/room_http_backend.c
+          2ad0c3c42b16d2fbdf713c8ba9a16c784f8d4918 src/room_boot_nvs.h
+          2cb387be7968260e196bdd54756c0a5e92514278 main/room_network.h
+          333b7ff9c53f1aa27473976ab9a725170aaf228f main/room_sdk_stop.c
+          367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c
+          36b0e508edf213c62e52801e9a10c51a04e11014 src/room_mqtt_boot_lease.c
+          384fc79055cc6a4f3cdae70af70fe4b4cb0b9624 main/room_apsta_events.c
+          4214b0aa073296f0c9b9ad9a94338a59bc845c5a main/room_wifi_idf.c
+          43cbe983c6de5120828c8f04f0df5e42fc7f4a41 src/room_wifi_enrollment.h
+          465649e490ecb7fb04a459f38430dd5bf00614a4 main/partitions.csv
+          466acbce314ef0554df0527dae2784e1baf32c92 src/room_phone_channel.h
+          47d7eba0ef85d65c87ac0dcd3b8ffeb50aae436e src/room_setup_request.h
+          513a743f12887e0f7df655115aec6b01c0894cd6 src/room_mqtt_budget.h
+          524cb78cfaaa80e1e1c683529753a91c84081ce2 main/room_network_owner.c
+          5953780458aee41ada193557ca0404bd27e9d8e6 src/room_phone_setup.h
+          61cf3382f5203ce16b943a604166dfadeca0c8c6 src/room_sec2_transport.h
+          655feb880469b1440de38c8b85a1423e05b1ea82 src/room_mqtt_boot_lease.h
+          6b3f13ec16732752ed7a3f08e01e996e8fa5a73a main/room_sec2_transport.c
+          6cae56a6d2ca2ec30f5aee81c547ab3fd3a787db src/room_http_lifecycle.h
+          6d2d1cee806f170302bad1f3c65a1f7f1301a534 src/room_setup_identity.h
+          713af78bad9e27af4e4bc40decf879e4990c92ca src/room_measure.h
+          725c50613c0f9e6c0415fcf6e5adc778c2737acb CMakeLists.txt
+          72ee8b425f6c815928b0f0d8c4cd7066300d3748 src/room_admission.h
+          74182937582e0f369bf15c9bd91ae2608a2ca808 main/room_phone_channel.c
+          750904eaffa822b425d3a18b835acb65ff75f94f main/room_wifi_idf.h
+          7a5935ec5420f61f153723756fe6f2e22f6a7c78 src/room_drain.h
+          816d45007a72dde7f2937e2f3af27b9f8243d2d8 src/room_mqtt_exchange.h
+          8296297daaeb3c803fdaef07c5f06b79adc23aaa src/room_measure.c
+          85ad8a666f3579646c9f5118ea0c7cb38b0355fb src/room_socket_ipv4.h
+          889f72cca87261e8d2f13a8dc869c3eecb4b2854 src/room_mqtt_owner.c
+          8b0a0571258a170841d4a45d25d2b241a5e4750d sdkconfig.defaults
+          8c5df62decaecf856ca4373baa3fb64adb4c37c3 src/room_settings.h
+          8d764d27b8336ce4ffc32ca940c97336081842ae main/room_wifi_identity_provider.c
+          8e48f84c21125e66357070968043e74b4962fedf src/room_mqtt_owner.h
+          93ad85f6b486f31db93d9660354303e7da00ec4e src/room_setup_bridge.h
+          973d93f21ad47d8193f2d17725b2f21623936d6e src/room_mqtt_budget.c
+          981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h
+          a39ef2c243fddf4352f1a1109bd6318dc2ca31c2 main/room_settings_nvs.h
+          aabb0d77274bef6828887cb9ec380416b519306e src/room_sdk_stop.h
+          aba28c7626f4690783b3f9d9a6ad6e1482092ab9 src/room_sec2_context.h
+          ac7c77c77ab8dc34eece56f1672f52f056fd5868 main/room_wifi_apsta_link.h
+          afbf55b1e55fd256d2b074911098a3f3c079c70a src/room_mqtt_sample.c
+          b0399d6f918eacfb1cdb20f937031a0774c3861f src/room_apsta_session.h
+          b398c654a111e582672cc1ad729c20d9de496766 src/room_peer_binding.c
+          c0a7c1b52172b65845bc093245343a3ff81117f4 src/room_mqtt_store_binding.h
+          c0c5f6d82dc195a71349b925a6bbd63d6967c0f8 src/room_wifi_owner.h
+          c0d62e15dc911c8cb17d2d545b274212b33afc7f src/room_mqtt_store_binding.c
+          c0ea41a0fa55466f426e1aed951f56ca45576261 main/room_network.c
+          c54bd7ee5916dbc050e4199dce58bb10d2000e06 src/room_wifi_policy.h
+          c772b3e5cdd80f50d5baa1a1c9c9e8e71bae450e src/room_setup_dispatch.h
+          cc9dc7317de93b38ff49a5dba98af96d3c3c4385 src/sht40.c
+          ce756ae392ed1609e84d90ed60ecb81fb9571083 main/room_http_idf_driver.h
+          d071f6ec87a99dd3212ccaefdc7ffac5d3fb5455 main/room_apsta_task.c
+          d228329821e19f9cd879f063a17042203eb026ad main/room_wifi_secure_store.h
+          d40ace0c443e6d96e7a7eaa356e491494f330395 src/sht40.h
+          d5efe5952539233c5e392f28571ca626f266e5a9 src/room_board.h
+          d72683b31eb8a58f7aa77cabdb334bb08f94c6f5 main/room_runtime.h
+          dc2491e8197d5ff40cd87492025a7f75117c90e3 main/room_http_idf_peer.c
+          e0327e9369815404136cad0936ce9a9ea3cfebde src/room_cleanup_budget.h
+          e9498dd0cb6c9c467bf9a8aff1e6f50df5d4f262 src/room_apsta_prepare.h
+          f38e33ea7d2e88158d1440a8e1faccef7a49723c src/room_apsta_owner.h
+          f490dd0ec8a1ba90c0f377db7b936e0f87abe096 src/room_mqtt_exchange.c
+          f53c56cd0633a4af2e3c4309aecdaf66d3f6dd37 main/main.c
+          f5ad9446d56043c2c149189bae35b5230d9c878f main/room_apsta_session.c
+          f616700a5bb757213472bda41623d38119b7bc92 src/room_i2c_retry.h
+          f68e1fb565eb9426e5756190544a6701f8e2fa9b main/Kconfig.projbuild
+          f9269f2610c1e43e23e2649d052ff714d5a13b2a src/room_apsta_task.h
+          f9f81672978ce140302081f2e311f333e08fdca8 main/CMakeLists.txt
+          fbfee754f2870123a29a38e8458a0e366da1b800 main/room_http_idf_driver.c
+          MANIFEST
+          git -C "$work/repo" ls-tree -r "$source_sha" -- CMakeLists.txt main src sdkconfig.defaults | awk 'BEGIN{FS="[\t ]+"} $1!="100644" || $2!="blob" || NF!=4 {exit 1} {print $3 " " $4}' > "$work/actual"
+          test "$(wc -l < "$work/expected")" = 82
+          sort "$work/expected" > "$work/expected.sorted"
+          sort "$work/actual" > "$work/actual.sorted"
+          cmp "$work/expected.sorted" "$work/actual.sorted"
+          mkdir "$work/input"
+          git -C "$work/repo" archive "$source_sha" -- CMakeLists.txt main src sdkconfig.defaults | tar --no-same-owner --no-same-permissions -xf - -C "$work/input"
+          test -z "$(find "$work/input" -type l -print -quit)"
+          test "$(find "$work/input" -type f | wc -l)" = 82
+          while read -r expected file; do
+            test "$(git hash-object "$work/input/$file")" = "$expected"
+          done < "$work/expected"
+          echo SENSOR_OWNER_INPUT_BLOBS_OK=82
+          docker pull --platform linux/amd64 "$image"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{json .RepoDigests}}' "$image"
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g --mount "type=bind,source=$work/input,target=/input,readonly" -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2 "$image" bash -euo pipefail -c '
+            test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+            git -C "$IDF_PATH" diff --quiet
+            git -C "$IDF_PATH" diff --cached --quiet
+            git -C "$IDF_PATH" submodule status --recursive > /tmp/submodules.txt
+            if grep -q "^[+U-]" /tmp/submodules.txt; then exit 1; fi
+            idf.py --version
+            riscv32-esp-elf-gcc --version
+            test "$(riscv32-esp-elf-gcc -dumpfullversion)" = 15.2.0
+            mkdir /tmp/room_sensor
+            cp -R --no-preserve=ownership /input/. /tmp/room_sensor/
+            cd /tmp/room_sensor
+            idf.py set-target esp32c3
+            idf.py build
+            grep -qx "CONFIG_ROOM_I2C_SDA=4" sdkconfig
+            grep -qx "CONFIG_ROOM_I2C_SCL=5" sdkconfig
+            grep -qx "CONFIG_ROOM_WIFI_HMAC_KEY_ID=-1" sdkconfig
+            riscv32-esp-elf-nm build/room_sensor.elf > /tmp/symbols
+            for sym in app_main room_owner_init room_owner_configure room_owner_recover room_owner_poll room_poll; do
+              grep -E "[[:space:]]$sym$" /tmp/symbols
+            done
+            idf.py size
+            sha256sum build/room_sensor.elf build/room_sensor.bin
+            echo SENSOR_OWNER_C3_BUILD_PASS
+          '
