@@ -208,21 +208,19 @@ void app_main(void) {
     uint64_t retry_at=0;
     for (;;) {
         service_settings(&owner,&settings,defaults,&settings_status,nvs_status==ESP_OK ? &store : NULL);
+        if (owner.fault) break;
         if (!retry.ready) {
             if (now_ms(NULL)<retry_at) { wait_ms(NULL,50); continue; }
             uint32_t delay=room_i2c_prepare(&retry,&ops);
             if (delay) { retry_at=now_ms(NULL)+delay; wait_ms(NULL,50); continue; }
-            if (!room_owner_recover(&owner,now_ms(NULL))) {
-                publish_snapshot(m,settings,settings_status);
-                ESP_LOGE(TAG,"Measurement owner fault; restart required");
-                return;
-            }
+            if (!room_owner_recover(&owner,now_ms(NULL))) break;
             publish_snapshot(m,settings,settings_status);
             io.ctx=sensor.dev;
             ESP_LOGI(TAG,"I2C ready; awaiting valid measurement");
         }
         bool attempted=room_owner_poll(&owner,&io);
         publish_snapshot(m,settings,settings_status);
+        if (owner.fault) break;
         if (attempted) {
             sht40_sample s;
             room_status status=room_snapshot(m,now_ms(NULL),&s);
@@ -239,4 +237,16 @@ void app_main(void) {
         }
         wait_ms(NULL,50);
     }
+    /* A latched owner fault must not leave the settings queue accepting work
+     * from a task that is about to exit. No implicit restart or new bus. */
+    portENTER_CRITICAL(&snapshot_lock);
+    published=*m;
+    published_config=settings;
+    published_settings=settings_status;
+    runtime_ready=false;
+    command.state=ROOM_COMMAND_UNKNOWN;
+    portEXIT_CRITICAL(&snapshot_lock);
+    ESP_LOGE(TAG,"Measurement owner fault; restart required");
+    if (retry.device && remove_device(&sensor)) retry.device=false;
+    if (retry.bus && !retry.device) (void)delete_bus(&sensor);
 }
