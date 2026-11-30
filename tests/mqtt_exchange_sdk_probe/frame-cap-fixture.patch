@@ -1,9 +1,9 @@
 diff --git a/components/mosquitto/port/config.c b/components/mosquitto/port/config.c
 --- a/components/mosquitto/port/config.c
 +++ b/components/mosquitto/port/config.c
-@@ -80,7 +80,7 @@
-     config->log_timestamp_format = NULL;
-     config->max_keepalive = 0;
+@@ -81,7 +81,7 @@
+     /* Bound the native timer wheel to 181 entries on this fixture. */
+     config->max_keepalive = 120;
      config->max_packet_size = 512;
 -    config->message_size_limit = 16;
 +    config->message_size_limit = 56;
