@@ -1,13 +1,30 @@
 diff --git a/components/mosquitto/mosquitto/src/database.c b/components/mosquitto/mosquitto/src/database.c
 --- a/components/mosquitto/mosquitto/src/database.c
 +++ b/components/mosquitto/mosquitto/src/database.c
-@@ -1134,2 +1134,7 @@
+@@ -1082,7 +1082,11 @@
+ }
+ 
+ 
+-/* Broker owner only: lookup live context by copied ID; never retain a context pointer. */
++/* Test-only hook prototypes; this patch is not part of the candidate broker. */
++extern bool room_fixture_hold_outbound(void);
++extern void room_fixture_origin_drop(void);
++
++/* Broker owner only: lookup live context by copied ID; never retain a context pointer. */
+ static bool room_source_current(const struct mosquitto_msg_store *store)
+ {
+ 	struct mosquitto *source = NULL;
+@@ -1131,8 +1135,11 @@
+ 	switch(msg->state){
+ 		case mosq_ms_publish_qos0:
+ 			/* Origin must still be the same authenticated connection, not merely the same client ID. */
 -			if(!room_source_current(msg->store)){
 -				db__message_remove_from_inflight(&context->msgs_out, msg);
 +			/* Test build only: keep one already routed store in inflight until released. */
-+			extern bool room_fixture_hold_outbound(void);
-+			extern void room_fixture_origin_drop(void);
 +			if(room_fixture_hold_outbound()) return MOSQ_ERR_SUCCESS;
 +			if(!room_source_current(msg->store)){
 +				room_fixture_origin_drop();
 +				db__message_remove_from_inflight(&context->msgs_out, msg);
+ 				return MOSQ_ERR_SUCCESS;
+ 			}
+ 			/* Re-evaluate the mandatory policy before packet construction.

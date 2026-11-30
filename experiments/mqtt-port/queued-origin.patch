@@ -1,17 +1,26 @@
 diff --git a/components/mosquitto/mosquitto/src/mosquitto_broker_internal.h b/components/mosquitto/mosquitto/src/mosquitto_broker_internal.h
 --- a/components/mosquitto/mosquitto/src/mosquitto_broker_internal.h
 +++ b/components/mosquitto/mosquitto/src/mosquitto_broker_internal.h
-@@ -369,2 +369,4 @@
+@@ -366,8 +366,10 @@
+ 	struct mosquitto_msg_store *next;
+ 	struct mosquitto_msg_store *prev;
+ 	dbid_t db_id;
 -	char *source_id;
 -	char *source_username;
 +	char *source_id;
 +	/* Qualification-only immutable origin association; never a peer field. */
 +	uint64_t room_source_session;
 +	char *source_username;
+ 	struct mosquitto__listener *source_listener;
+ 	char **dest_ids;
+ 	int dest_id_count;
 diff --git a/components/mosquitto/mosquitto/src/database.c b/components/mosquitto/mosquitto/src/database.c
 --- a/components/mosquitto/mosquitto/src/database.c
 +++ b/components/mosquitto/mosquitto/src/database.c
-@@ -760,3 +760,4 @@
+@@ -757,9 +757,10 @@
+ /* This function requires topic to be allocated on the heap. Once called, it owns topic and will free it on error. Likewise payload and properties. */
+ int db__message_store(const struct mosquitto *source, struct mosquitto_msg_store *stored, uint32_t message_expiry_interval, dbid_t store_id, enum mosquitto_msg_origin origin)
+ {
 -	assert(stored);
 -
 -	if(source && source->id){
@@ -19,7 +28,13 @@ diff --git a/components/mosquitto/mosquitto/src/database.c b/components/mosquitt
 +
 +	stored->room_source_session = (source && origin == mosq_mo_client) ? source->room_session_id : 0;
 +	if(source && source->id){
-@@ -1084,2 +1085,12 @@
+ 		stored->source_id = mosquitto__strdup(source->id);
+ 	}else{
+ 		stored->source_id = mosquitto__strdup("");
+@@ -1081,8 +1082,18 @@
+ }
+ 
+ 
 -static int db__message_write_inflight_out_single(struct mosquitto *context, struct mosquitto_client_msg *msg)
 -{
 +/* Broker owner only: lookup live context by copied ID; never retain a context pointer. */
@@ -34,7 +49,13 @@ diff --git a/components/mosquitto/mosquitto/src/database.c b/components/mosquitt
 +
 +static int db__message_write_inflight_out_single(struct mosquitto *context, struct mosquitto_client_msg *msg)
 +{
-@@ -1121,2 +1132,7 @@
+ 	mosquitto_property *cmsg_props = NULL, *store_props = NULL;
+ 	int rc;
+ 	uint16_t mid;
+@@ -1118,8 +1129,13 @@
+ 	store_props = msg->store->properties;
+ 
+ 	switch(msg->state){
 -		case mosq_ms_publish_qos0:
 -			/* Re-evaluate the mandatory policy before packet construction.
 +		case mosq_ms_publish_qos0:
@@ -44,3 +65,6 @@ diff --git a/components/mosquitto/mosquitto/src/database.c b/components/mosquitt
 +				return MOSQ_ERR_SUCCESS;
 +			}
 +			/* Re-evaluate the mandatory policy before packet construction.
+ 			 * Routing-time permission alone is not a delivery-time lease. */
+ 			rc = mosquitto_acl_check(context, topic, payloadlen, msg->store->payload, qos, retain, MOSQ_ACL_READ);
+ 			if(rc != MOSQ_ERR_SUCCESS){
