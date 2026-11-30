@@ -208,8 +208,8 @@ void app_main(void){
     CHECK(nvs_flash_init()==ESP_OK);CHECK(esp_netif_init()==ESP_OK);
     CHECK(esp_event_loop_create_default()==ESP_OK);
     char reader_key[]="reader",sensor_key[]="sensor";
-    room_boot_store rd={reader_key,disk_read,disk_commit},sd={sensor_key,disk_read,disk_commit};
-    uint64_t rb=reserve(&rd,true,0),sb=reserve(&sd,true,16),rg=0,sg=0;
+    room_boot_store reader_store={reader_key,disk_read,disk_commit},sensor_store={sensor_key,disk_read,disk_commit};
+    uint64_t rb=reserve(&reader_store,true,0),sb=reserve(&sensor_store,true,16),rg=0,sg=0;
     CHECK(rb==1&&sb==17);
     room_peer_receiver pr;room_peer_sensor ps;
     CHECK(room_peer_receiver_init(&pr,rb,4000,now_ms())&&room_peer_sensor_init(&ps,sb));
@@ -220,8 +220,8 @@ void app_main(void){
     uint64_t old_rb=0,old_sb=0,old_rg=0,old_sg=0;
     unsigned old_sid=0,old_rid=0;
     for(unsigned phase=0;phase<4;phase++){
-        if(phase==1){sb=reserve(&sd,false,0);sg=0;CHECK(sb==18&&rb==1);CHECK(room_peer_sensor_init(&ps,sb));}
-        if(phase==2){rb=reserve(&rd,false,0);rg=0;CHECK(rb==2&&sb==18);CHECK(room_peer_receiver_init(&pr,rb,4000,now_ms()));}
+        if(phase==1){sb=reserve(&sensor_store,false,0);sg=0;CHECK(sb==18&&rb==1);CHECK(room_peer_sensor_init(&ps,sb));}
+        if(phase==2){rb=reserve(&reader_store,false,0);rg=0;CHECK(rb==2&&sb==18);CHECK(room_peer_receiver_init(&pr,rb,4000,now_ms()));}
         int reader=connect_ok("fixture-reader"),sensor=connect_ok("fixture-sensor");
         subscribe(reader,reply_topic,0);subscribe(sensor,request_topic,0);
         unsigned sid=live(2),rid=live(1);
