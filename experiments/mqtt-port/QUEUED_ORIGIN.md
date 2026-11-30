@@ -1,0 +1,6 @@
+# Queued origin association — qualification candidate
+
+Scope: the pinned loopback QoS0 broker only. Apply queued-origin.patch after connection-identity.patch, then queue-hold-fixture.patch only for the isolated QEMU application. The store copies the authenticated source connection serial at creation, not a peer-supplied value. Immediately before constructing a QoS0 outgoing packet, look up the live source by the already copied client ID; require an active socket and exact serial match. No retained source pointer. Missing or changed identity drops the old store. Broker-origin data is not admitted by this qualification gate. Existing receiver ACL and expiry checks remain.
+
+The fixture deliberately holds one real inflight store before packet construction, reconnects or replaces its source, then publishes the same value under the new association. Requires exactly one old-origin rejection and one fresh delivery per cycle. The hold/drop hooks are isolated test modifications, not part of queued-origin.patch. Actual target compile/run pending. This does not yet bind a physical measurement/acquisition generation or immutable deadline, revoke bytes already in TCP, or establish identity across MCU reboot; receiver-local lease still required. No production wire protocol, LAN listener, controller integration or OTA.
+

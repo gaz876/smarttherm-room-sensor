@@ -32,6 +32,8 @@ static atomic_bool stop_requested, expect_start_failure;
 static atomic_uint owner_polls;
 static atomic_uint fixture_now_ms, stale_write, stale_read, expiry_routed;
 static atomic_uint sensor_session, reader_session;
+static atomic_bool hold_outbound, hold_seen;
+static atomic_uint origin_drops;
 static TaskHandle_t broker_owner;
 static SemaphoreHandle_t start_gate,stopped_gate;
 /* Linker wrappers belong exclusively to this synthetic fixture. One selected
@@ -148,6 +150,17 @@ static int authorize(uint64_t session,const char *user,const char *id,const char
     if(op==ROOM_MQTT_SEND)atomic_fetch_add(&acl_write,1u);
     if(op==ROOM_MQTT_SUBSCRIBE)atomic_fetch_add(&acl_sub,1u);
     return 0;
+}
+/* Test-only hooks, called solely on the broker owner. */
+bool room_fixture_hold_outbound(void){
+    CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
+    bool hold=atomic_load(&hold_outbound);
+    if(hold)atomic_store(&hold_seen,true);
+    return hold;
+}
+void room_fixture_origin_drop(void){
+    CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
+    atomic_fetch_add(&origin_drops,1u);
 }
 static bool owner_stop_requested(void){
     CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
@@ -401,11 +414,22 @@ void app_main(void){
         ping(sender);ping(receiver);
         printf("MQTT_FRESHNESS_FRESH_DELIVERY_OK cycle=%u\n",cycle);
         printf("MQTT_LIFECYCLE_DELIVERY_OK cycle=%u\n",cycle);
+        /* Hold an actual broker store before packet construction. The same
+         * client ID and same value must not revive this old store. */
+        atomic_store(&hold_seen,false);
+        atomic_store(&hold_outbound,true);
+        unsigned drops=atomic_load(&origin_drops);
+        publish(sender,topic,value);ping(sender);quiet(receiver);
+        CHECK(atomic_load(&hold_seen));
         /* Same authenticated identity, but a distinct connection lifetime. */
         int old=sender;
         if(cycle==1){packet(old,0xe0,NULL,0);expect_closed_client(old);sender=connect_ok("fixture-sensor");}
         else{sender=connect_ok("fixture-sensor");expect_closed_client(old);}
+        atomic_store(&hold_outbound,false);
         publish(sender,topic,value);receive_value(receiver,value);ping(sender);ping(receiver);
+        quiet(receiver);
+        CHECK(atomic_load(&origin_drops)==drops+1);
+        printf("MQTT_QUEUED_ORIGIN_REVOKED_OK cycle=%u\n",cycle);
         unsigned renewed=atomic_load(&sensor_session);
         CHECK(renewed>sid&&renewed>rid&&atomic_load(&reader_session)==rid);
         previous_sensor=renewed;previous_reader=rid;
@@ -431,9 +455,10 @@ void app_main(void){
             printf("MQTT_LIFECYCLE_HEAP_OK baseline=%u after=%u tolerance=512\n",(unsigned)baseline,(unsigned)after);
         }
     }
-    CHECK(atomic_load(&auth_ok)==6 && atomic_load(&acl_write)==8 &&
+    CHECK(atomic_load(&auth_ok)==6 && atomic_load(&acl_write)==10 &&
         atomic_load(&acl_read)>=4 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==4);
     CHECK(atomic_load(&stale_write)==3 && atomic_load(&stale_read)==2 && atomic_load(&expiry_routed)==2);
+    CHECK(atomic_load(&origin_drops)==2);
     puts("MQTT_LIFECYCLE_PASS");fflush(stdout);
     /* The worker is idle; no active broker. QEMU harness ends the fixture. */
 }
