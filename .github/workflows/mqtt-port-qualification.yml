@@ -22,7 +22,7 @@ jobs:
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          source_sha=281d1370afc6e03a41543740a0f53712a4f0a623
+          source_sha=e95849bb5bff22085c0977f5e046deeba2b4a900
           port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
           mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
           fetch_pin() {
@@ -34,7 +34,7 @@ jobs:
           fetch_pin port https://github.com/espressif/esp-protocols.git "$port_sha"
           fetch_pin upstream https://github.com/eclipse-mosquitto/mosquitto.git "$mosq_sha"
           mkdir -p "$work/input/components/mosquitto/mosquitto" "$work/input/patches" "$work/input/main"
-          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19' 'keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66' 'mux-lifecycle.patch cff771ab2172c9f4b1e0da82966c22908ccd0407' 'partial-start-cleanup.patch 78c9f17967b38858fb50d1a18ab31f7246444dde' 'owner-stop-intent.patch bef670a1ac4ea8a7c4075ee37f0e40ca3b401836' 'retain-init-result.patch c138c06624f546e50451f68689bd1eb7806b1989' 'outbound-freshness.patch 9974d2ede8cea606047946d7f679f1f5aaadf005' 'connection-identity.patch 6c3f824a68efb4293eda9152a54b377a47d1f5b2'; do
+          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19' 'keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66' 'mux-lifecycle.patch cff771ab2172c9f4b1e0da82966c22908ccd0407' 'partial-start-cleanup.patch 78c9f17967b38858fb50d1a18ab31f7246444dde' 'owner-stop-intent.patch bef670a1ac4ea8a7c4075ee37f0e40ca3b401836' 'retain-init-result.patch c138c06624f546e50451f68689bd1eb7806b1989' 'outbound-freshness.patch 9974d2ede8cea606047946d7f679f1f5aaadf005' 'connection-identity.patch 6c3f824a68efb4293eda9152a54b377a47d1f5b2' 'queued-origin.patch d6096fbc1960a69c9d1e43039727ae764d3ec48e'; do
             read -r name expected <<< "$pair"
             path="experiments/mqtt-port/$name"
             test "$(git -C "$work/project" rev-parse "$source_sha:$path")" = "$expected"
@@ -54,7 +54,7 @@ jobs:
           git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
           test -z "$(find "$work/input" -type l -print -quit)"
           printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_port_probe)' > "$work/input/CMakeLists.txt"
-          for spec in 'f75be56600a9b5e5e01de26c6c125240537bd3bd tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' '71536323aa42bb5b666fb4be57184fad8df3f579 tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
+          for spec in '39533ba8c9652336c11c9c74f848d58f81f6e133 tests/mqtt_port_sdk_probe/main/probe.c main/probe.c' 'eedd2de4cf293fd07029a8abed9c3bf3de795c3e tests/mqtt_port_sdk_probe/queue-hold-fixture.patch patches/queue-hold-fixture.patch' '71536323aa42bb5b666fb4be57184fad8df3f579 tests/mqtt_port_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '367b9a95dd418b115f0fa9de12bb316acab59b6f src/room_mqtt_policy.c main/room_mqtt_policy.c' '981359d66454bce5eb0b17ae1d47325640305f70 src/room_mqtt_policy.h main/room_mqtt_policy.h'; do
             read -r expected source target <<< "$spec"
             test "$(git -C "$work/project" rev-parse "$source_sha:$source")" = "$expected"
             git -C "$work/project" show "$source_sha:$source" > "$work/input/$target"
@@ -64,7 +64,7 @@ jobs:
           test "$(git -C "$work/project" rev-parse "$source_sha:$fixture_patch")" = 49f3a4119c11acec0ea1ee1ca2fea29824387ce2
           git -C "$work/project" show "$source_sha:$fixture_patch" > "$work/input/patches/listener-allocation-fixture.patch"
           test "$(git hash-object "$work/input/patches/listener-allocation-fixture.patch")" = 49f3a4119c11acec0ea1ee1ca2fea29824387ce2
-          echo MQTT_RUNTIME_INPUT_BLOBS_OK=6
+          echo MQTT_RUNTIME_INPUT_BLOBS_OK=7
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 -o "$work/input/qemu.tar.xz" https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-riscv32-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
           test "$(stat -c %s "$work/input/qemu.tar.xz")" = 16842920
           (cd "$work/input"; echo '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' | sha256sum -c -)
@@ -115,6 +115,12 @@ jobs:
             git apply --check patches/connection-identity.patch
             git apply patches/connection-identity.patch
             git apply --reverse --check patches/connection-identity.patch
+            git apply --check patches/queued-origin.patch
+            git apply patches/queued-origin.patch
+            git apply --reverse --check patches/queued-origin.patch
+            git apply --check patches/queue-hold-fixture.patch
+            git apply patches/queue-hold-fixture.patch
+            git apply --reverse --check patches/queue-hold-fixture.patch
             echo MQTT_PORT_PATCH_APPLY_OK
             idf.py set-target esp32c3
             idf.py build
@@ -159,6 +165,7 @@ jobs:
               test "$(grep -Fxc "MQTT_LIFECYCLE_AUTH_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Fxc "MQTT_LIFECYCLE_DELIVERY_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               test "$(grep -Ec "^MQTT_SESSION_RENEWAL_OK cycle=$cycle old=[0-9]+ new=[0-9]+ reader=[0-9]+$" /tmp/qemu-clean.log)" = 1
+              test "$(grep -Fxc "MQTT_QUEUED_ORIGIN_REVOKED_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               for gate in EXPIRED_WRITE EXPIRED_OUTBOUND FRESH_DELIVERY; do
                 test "$(grep -Fxc "MQTT_FRESHNESS_${gate}_OK cycle=$cycle" /tmp/qemu-clean.log)" = 1
               done
