@@ -450,11 +450,12 @@ static void qualify_actual_sample(unsigned cycle,int sender,int receiver){
     publish(sender,topic,same);ping(sender);quiet(receiver);CHECK(atomic_load(&hold_seen));
     atomic_store(&fixture_now_ms,(unsigned)staged.deadline);
     atomic_store(&hold_outbound,false);
-    /* A new request forces broker processing of the previously held store. */
-    ping(sender);ping(receiver);quiet(receiver);
-    CHECK(atomic_load(&stamp_drops)==drops+3);
+    /* A second expired publication forces the old inflight store to be
+     * examined too. Both are denied, with no new acquisition or identity. */
+    publish(sender,topic,same);ping(sender);ping(receiver);quiet(receiver);
+    CHECK(atomic_load(&stamp_drops)==drops+4);
     atomic_store(&actual_mode,false);
-    printf("MQTT_ACTUAL_STORE_BINDING_OK cycle=%u drops=3\n",cycle);
+    printf("MQTT_ACTUAL_STORE_BINDING_OK cycle=%u drops=4\n",cycle);
 }
 void app_main(void){
     CHECK(esp_netif_init()==ESP_OK);
@@ -556,10 +557,10 @@ void app_main(void){
             printf("MQTT_LIFECYCLE_HEAP_OK baseline=%u after=%u tolerance=512\n",(unsigned)baseline,(unsigned)after);
         }
     }
-    CHECK(atomic_load(&auth_ok)==6 && atomic_load(&acl_write)==20 &&
+    CHECK(atomic_load(&auth_ok)==6 && atomic_load(&acl_write)==22 &&
         atomic_load(&acl_read)>=4 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==4);
     CHECK(atomic_load(&stale_write)==3 && atomic_load(&stale_read)==2 && atomic_load(&expiry_routed)==2);
-    CHECK(atomic_load(&origin_drops)==2 && atomic_load(&stamp_drops)==6);
+    CHECK(atomic_load(&origin_drops)==2 && atomic_load(&stamp_drops)==8);
     puts("MQTT_LIFECYCLE_PASS");fflush(stdout);
     /* The worker is idle; no active broker. QEMU harness ends the fixture. */
 }
