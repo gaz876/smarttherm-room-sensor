@@ -1,0 +1,163 @@
+name: Isolated independent logical peer MQTT QEMU
+on:
+  push:
+    branches: ['ci/mqtt-port-qualification-20261129']
+    paths: ['.github/workflows/mqtt-peer-qemu.yml']
+permissions: {}
+concurrency:
+  group: mqtt-peer-qemu
+  cancel-in-progress: true
+jobs:
+  compile:
+    if: github.repository == 'gaz876/smarttherm-room-sensor' && github.ref == 'refs/heads/ci/mqtt-port-qualification-20261129' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Build pinned independent logical peer fixture and exercise four rounds
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          source_sha=5adc08a704c8ac756faef03055c72dab1e4d75c4
+          port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
+          mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
+          fetch_pin() {
+            git init -q "$work/$1"
+            git -C "$work/$1" -c credential.helper= fetch --no-tags --depth=1 "$2" "$3"
+            test "$(git -C "$work/$1" rev-parse FETCH_HEAD)" = "$3"
+          }
+          fetch_pin project https://github.com/gaz876/smarttherm-room-sensor.git "$source_sha"
+          fetch_pin port https://github.com/espressif/esp-protocols.git "$port_sha"
+          fetch_pin upstream https://github.com/eclipse-mosquitto/mosquitto.git "$mosq_sha"
+          mkdir -p "$work/input/components/mosquitto/mosquitto" "$work/input/patches" "$work/input/main"
+          for pair in 'loopback-limits.patch a3dde10b3b19cf5dcbbf1c3077e03887f7e17ca4' 'mandatory-auth-acl.patch dcb7f9622e3cef3ee1856e4c027df0e72761184c' 'keepalive-compat.patch 3a35dca304187e3a736ee8e00e8ae07547a5aa19' 'keepalive-lifecycle.patch 6783721bb8770c07e9422483ddbf3db573cd0f66' 'mux-lifecycle.patch cff771ab2172c9f4b1e0da82966c22908ccd0407' 'partial-start-cleanup.patch 78c9f17967b38858fb50d1a18ab31f7246444dde' 'owner-stop-intent.patch bef670a1ac4ea8a7c4075ee37f0e40ca3b401836' 'retain-init-result.patch c138c06624f546e50451f68689bd1eb7806b1989' 'outbound-freshness.patch 9974d2ede8cea606047946d7f679f1f5aaadf005' 'connection-identity.patch 6c3f824a68efb4293eda9152a54b377a47d1f5b2' 'queued-origin.patch d6096fbc1960a69c9d1e43039727ae764d3ec48e' 'sample-stamp.patch c088b52548cb0267718c5a0f57317f50828f518a'; do
+            read -r name expected <<< "$pair"
+            path="experiments/mqtt-port/$name"
+            test "$(git -C "$work/project" rev-parse "$source_sha:$path")" = "$expected"
+            git -C "$work/project" show "$source_sha:$path" > "$work/input/patches/$name"
+            test "$(git hash-object "$work/input/patches/$name")" = "$expected"
+          done
+          port_paths=(components/mosquitto/CMakeLists.txt components/mosquitto/Kconfig components/mosquitto/port components/mosquitto/LICENSE.txt components/mosquitto/edl-v10 components/mosquitto/epl-v20 components/sock_utils/CMakeLists.txt components/sock_utils/include components/sock_utils/src)
+          upstream_paths=(config.h src lib include deps LICENSE.txt NOTICE.md edl-v10 epl-v20)
+          git -C "$work/port" ls-tree -r "$port_sha" -- "${port_paths[@]}" > "$work/port-manifest"
+          git -C "$work/upstream" ls-tree -r "$mosq_sha" -- "${upstream_paths[@]}" > "$work/upstream-manifest"
+          for manifest in "$work/port-manifest" "$work/upstream-manifest"; do
+            test -s "$manifest"
+            awk '$1 != "100644" && $1 != "100755" {exit 1}' "$manifest"
+            cat "$manifest"
+          done
+          git -C "$work/port" archive "$port_sha" -- "${port_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input"
+          git -C "$work/upstream" archive "$mosq_sha" -- "${upstream_paths[@]}" | tar --no-same-owner --no-same-permissions -xf - -C "$work/input/components/mosquitto/mosquitto"
+          test -z "$(find "$work/input" -type l -print -quit)"
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(mqtt_exchange_probe)' > "$work/input/CMakeLists.txt"
+          for spec in '3eb2d3895daca1df2192a8825b289c49094e465f tests/mqtt_peer_sdk_probe/main/probe.c main/probe.c' '2a10316e702a4ef61380dd81b4554836deb29dfe tests/mqtt_peer_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'a1f7a43e29e2780496184cd724e4e808092fbca2 tests/mqtt_exchange_sdk_probe/frame-cap-fixture.patch patches/frame-cap-fixture.patch' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults' '8296297daaeb3c803fdaef07c5f06b79adc23aaa src/room_measure.c main/room_measure.c' '713af78bad9e27af4e4bc40decf879e4990c92ca src/room_measure.h main/room_measure.h' 'afbf55b1e55fd256d2b074911098a3f3c079c70a src/room_mqtt_sample.c main/room_mqtt_sample.c' '1f1cf5b0bcaf889daa5c2b0c24f80d73fe06ae3e src/room_mqtt_sample.h main/room_mqtt_sample.h' 'cc9dc7317de93b38ff49a5dba98af96d3c3c4385 src/sht40.c main/sht40.c' 'd40ace0c443e6d96e7a7eaa356e491494f330395 src/sht40.h main/sht40.h' '32c9d4bd973eadef8c181ef822ffc585f5a7992a src/room_mqtt_owner.c main/room_mqtt_owner.c' 'f2d6d53e17de9b6f798ac8f8df6b53dadfe8c2d8 src/room_mqtt_owner.h main/room_mqtt_owner.h' 'c0a7c1b52172b65845bc093245343a3ff81117f4 src/room_mqtt_store_binding.h main/room_mqtt_store_binding.h' 'c0d62e15dc911c8cb17d2d545b274212b33afc7f src/room_mqtt_store_binding.c main/room_mqtt_store_binding.c' '655feb880469b1440de38c8b85a1423e05b1ea82 src/room_mqtt_boot_lease.h main/room_mqtt_boot_lease.h' '36b0e508edf213c62e52801e9a10c51a04e11014 src/room_mqtt_boot_lease.c main/room_mqtt_boot_lease.c' '2ad0c3c42b16d2fbdf713c8ba9a16c784f8d4918 src/room_boot_nvs.h main/room_boot_nvs.h' '816d45007a72dde7f2937e2f3af27b9f8243d2d8 src/room_mqtt_exchange.h main/room_mqtt_exchange.h' 'f490dd0ec8a1ba90c0f377db7b936e0f87abe096 src/room_mqtt_exchange.c main/room_mqtt_exchange.c' '0cdd7c40188560e2a57ab67447e42c58514bea6c src/room_peer_binding.h main/room_peer_binding.h' 'b398c654a111e582672cc1ad729c20d9de496766 src/room_peer_binding.c main/room_peer_binding.c'; do
+            read -r expected source target <<< "$spec"
+            test "$(git -C "$work/project" rev-parse "$source_sha:$source")" = "$expected"
+            git -C "$work/project" show "$source_sha:$source" > "$work/input/$target"
+            test "$(git hash-object "$work/input/$target")" = "$expected"
+          done
+          echo MQTT_PEER_INPUT_BLOBS_OK=21
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 -o "$work/input/qemu.tar.xz" https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-riscv32-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
+          test "$(stat -c %s "$work/input/qemu.tar.xz")" = 16842920
+          (cd "$work/input"; echo '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' | sha256sum -c -)
+          image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
+          docker pull --platform linux/amd64 "$image"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{json .RepoDigests}}' "$image"
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g --mount "type=bind,source=$work/input,target=/input,readonly" -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2 "$image" bash -euo pipefail -c '
+            test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+            git -C "$IDF_PATH" diff --quiet
+            git -C "$IDF_PATH" diff --cached --quiet
+            git -C "$IDF_PATH" submodule status --recursive > /tmp/submodules.txt
+            if grep -q "^[+U-]" /tmp/submodules.txt; then exit 1; fi
+            idf.py --version
+            riscv32-esp-elf-gcc --version
+            mkdir /tmp/mqtt-probe
+            cp -R --no-preserve=ownership /input/. /tmp/mqtt-probe/
+            cd /tmp/mqtt-probe
+            git apply --check patches/loopback-limits.patch
+            git apply patches/loopback-limits.patch
+            git apply --reverse --check patches/loopback-limits.patch
+            git apply --check patches/mandatory-auth-acl.patch
+            git apply patches/mandatory-auth-acl.patch
+            git apply --reverse --check patches/mandatory-auth-acl.patch
+            git apply --check patches/keepalive-compat.patch
+            git apply patches/keepalive-compat.patch
+            git apply --reverse --check patches/keepalive-compat.patch
+            git apply --check patches/keepalive-lifecycle.patch
+            git apply patches/keepalive-lifecycle.patch
+            git apply --reverse --check patches/keepalive-lifecycle.patch
+            git apply --check patches/mux-lifecycle.patch
+            git apply patches/mux-lifecycle.patch
+            git apply --reverse --check patches/mux-lifecycle.patch
+            git apply --check patches/partial-start-cleanup.patch
+            git apply patches/partial-start-cleanup.patch
+            git apply --reverse --check patches/partial-start-cleanup.patch
+            git apply --check patches/owner-stop-intent.patch
+            git apply patches/owner-stop-intent.patch
+            git apply --reverse --check patches/owner-stop-intent.patch
+            git apply --check patches/retain-init-result.patch
+            git apply patches/retain-init-result.patch
+            git apply --reverse --check patches/retain-init-result.patch
+            git apply --check patches/outbound-freshness.patch
+            git apply patches/outbound-freshness.patch
+            git apply --reverse --check patches/outbound-freshness.patch
+            git apply --check patches/connection-identity.patch
+            git apply patches/connection-identity.patch
+            git apply --reverse --check patches/connection-identity.patch
+            git apply --check patches/queued-origin.patch
+            git apply patches/queued-origin.patch
+            git apply --reverse --check patches/queued-origin.patch
+            git apply --check patches/sample-stamp.patch
+            git apply patches/sample-stamp.patch
+            git apply --reverse --check patches/sample-stamp.patch
+            git apply --check patches/frame-cap-fixture.patch
+            git apply patches/frame-cap-fixture.patch
+            git apply --reverse --check patches/frame-cap-fixture.patch
+            echo MQTT_EXCHANGE_PATCH_APPLY_OK
+            idf.py set-target esp32c3
+            idf.py build
+            grep -qx "CONFIG_LWIP_NETIF_LOOPBACK=y" sdkconfig
+            grep -qx "CONFIG_LWIP_IPV6=y" sdkconfig
+            grep -qx "CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y" sdkconfig
+            grep -qx "CONFIG_HEAP_TRACING_OFF=y" sdkconfig
+            riscv32-esp-elf-nm build/mqtt_exchange_probe.elf > /tmp/mqtt-symbols
+            for sym in mosq_broker_run mosquitto_acl_check __wrap_mosquitto_unpwd_check g_room_mosq_acl room_mosq_owner_should_stop room_mosq_capture_sample room_mosq_sample_current room_store_capture room_store_current room_exchange_issue room_exchange_begin room_exchange_reply room_exchange_receive room_exchange_temperature room_boot_reserve room_peer_receiver_connect room_peer_sensor_connect room_peer_receiver_disconnect room_peer_sensor_disconnect; do
+              grep -E "[[:space:]]$sym$" /tmp/mqtt-symbols
+            done
+            idf.py size
+            sha256sum build/mqtt_exchange_probe.elf build/mqtt_exchange_probe.bin
+            echo MQTT_EXCHANGE_C3_LINK_OK
+            mkdir /tmp/qemu-tool
+            tar --no-same-owner --no-same-permissions -xJf /input/qemu.tar.xz -C /tmp/qemu-tool
+            export PATH="/tmp/qemu-tool/qemu/bin:$PATH"
+            qemu-system-riscv32 --version
+            rc=0
+            timeout --kill-after=5s 90s idf.py qemu --qemu-extra-args="-nic none" </dev/null > /tmp/qemu.log 2>&1 || rc=$?
+            tr -d "\r" < /tmp/qemu.log > /tmp/qemu-clean.log
+            cat /tmp/qemu-clean.log
+            if grep -Eq "Guru Meditation|assert failed|abort.*was called|Stack canary" /tmp/qemu-clean.log; then
+              mapfile -t pcs < <(grep -Eo "(MEPC|RA)[[:space:]]*:[[:space:]]*0x[[:xdigit:]]+" /tmp/qemu-clean.log | grep -oE "0x[[:xdigit:]]+" || true)
+              if ((${#pcs[@]})); then
+                echo MQTT_RUNTIME_PANIC_SYMBOLS
+                riscv32-esp-elf-addr2line -a -f -C -i -e build/mqtt_exchange_probe.elf "${pcs[@]}"
+              fi
+              exit 1
+            fi
+            test "$rc" = 0 || test "$rc" = 124
+            for pair in "0 reader=1 sensor=17" "1 reader=1 sensor=18" "2 reader=2 sensor=18" "3 reader=2 sensor=18"; do
+              test "$(grep -Fxc "MQTT_PEER_ROUNDTRIP_OK phase=$pair" /tmp/qemu-clean.log)" = 1
+            done
+            for phase in 0 1 2 3; do
+              test "$(grep -Fxc "MQTT_PEER_EXPIRED_OK phase=$phase" /tmp/qemu-clean.log)" = 1
+            done
+            for phase in 1 2 3; do
+              test "$(grep -Fxc "MQTT_PEER_OLD_EXCHANGE_DENIED phase=$phase" /tmp/qemu-clean.log)" = 1
+            done
+            test "$(grep -Fxc MQTT_PEER_LOGICAL_RESTART_QEMU_PASS /tmp/qemu-clean.log)" = 1
+            if grep -E "MQTT_EXCHANGE_FAIL|Guru Meditation|assert failed|abort.*was called|Stack canary|Task watchdog got triggered|Interrupt wdt timeout" /tmp/qemu-clean.log; then exit 1; fi
+            echo MQTT_PEER_C3_QEMU_PASS
+          '
