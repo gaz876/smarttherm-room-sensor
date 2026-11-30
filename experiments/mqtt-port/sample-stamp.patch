@@ -1,0 +1,61 @@
+diff --git a/components/mosquitto/mosquitto/src/mosquitto_broker_internal.h b/components/mosquitto/mosquitto/src/mosquitto_broker_internal.h
+--- a/components/mosquitto/mosquitto/src/mosquitto_broker_internal.h
++++ b/components/mosquitto/mosquitto/src/mosquitto_broker_internal.h
+@@ -368,7 +368,9 @@
+ 	dbid_t db_id;
+ 	char *source_id;
+ 	/* Qualification-only immutable origin association; never a peer field. */
+-	uint64_t room_source_session;
++	uint64_t room_source_session;
++	/* Trusted provider stamp, copied once; never parsed from MQTT bytes. */
++	uint64_t room_sample_stamp[6];
+ 	char *source_username;
+ 	struct mosquitto__listener *source_listener;
+ 	char **dest_ids;
+diff --git a/components/mosquitto/mosquitto/src/database.c b/components/mosquitto/mosquitto/src/database.c
+--- a/components/mosquitto/mosquitto/src/database.c
++++ b/components/mosquitto/mosquitto/src/database.c
+@@ -27,7 +27,12 @@
+ #include "send_mosq.h"
+ #include "sys_tree.h"
+ #include "time_mosq.h"
+-#include "util_mosq.h"
++#include "util_mosq.h"
++
++/* Qualification application must supply both trusted owner-task callbacks.
++ * A zero stamp is invalid; callback failure may never authorize delivery. */
++extern bool room_mosq_capture_sample(uint64_t session, const void *payload, uint32_t len, uint64_t stamp[6]);
++extern bool room_mosq_sample_current(uint64_t session, const void *payload, uint32_t len, const uint64_t stamp[6]);
+ 
+ /**
+  * Is this context ready to take more in flight messages right now?
+@@ -759,7 +764,11 @@
+ {
+ 	assert(stored);
+ 
+-	stored->room_source_session = (source && origin == mosq_mo_client) ? source->room_session_id : 0;
++	stored->room_source_session = (source && origin == mosq_mo_client) ? source->room_session_id : 0;
++	if(!stored->room_source_session || !room_mosq_capture_sample(stored->room_source_session,
++			stored->payload, stored->payloadlen, stored->room_sample_stamp)){
++		stored->room_sample_stamp[0] = 0;
++	}
+ 	if(source && source->id){
+ 		stored->source_id = mosquitto__strdup(source->id);
+ 	}else{
+@@ -1142,8 +1151,14 @@
+ 				db__message_remove_from_inflight(&context->msgs_out, msg);
+ 				return rc == MOSQ_ERR_ACL_DENIED ? MOSQ_ERR_SUCCESS : rc;
+ 			}
+-			rc = send__publish(context, mid, topic, payloadlen, payload, qos, retain, retries, cmsg_props, store_props, expiry_interval);
+-			if(rc == MOSQ_ERR_SUCCESS || rc == MOSQ_ERR_OVERSIZE_PACKET){
++			/* Recheck the exact captured measurement after the receiver ACL. */
++			if(!room_mosq_sample_current(msg->store->room_source_session, payload, payloadlen,
++					msg->store->room_sample_stamp)){
++				db__message_remove_from_inflight(&context->msgs_out, msg);
++				return MOSQ_ERR_SUCCESS;
++			}
++			rc = send__publish(context, mid, topic, payloadlen, payload, qos, retain, retries, cmsg_props, store_props, expiry_interval);
++			if(rc == MOSQ_ERR_SUCCESS || rc == MOSQ_ERR_OVERSIZE_PACKET){
+ 				db__message_remove_from_inflight(&context->msgs_out, msg);
+ 			}else{
+ 				return rc;

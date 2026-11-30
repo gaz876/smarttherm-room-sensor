@@ -1,4 +1,4 @@
-idf_component_register(SRCS "probe.c" "room_mqtt_policy.c"
+idf_component_register(SRCS "probe.c" "room_mqtt_policy.c" "room_mqtt_store_binding.c" "room_mqtt_owner.c" "room_mqtt_sample.c" "room_measure.c" "sht40.c"
                        INCLUDE_DIRS "."
                        REQUIRES mosquitto esp_netif esp_event esp_timer heap lwip)
 

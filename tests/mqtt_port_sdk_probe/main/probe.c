@@ -4,6 +4,7 @@
 #include "mosq_broker.h"
 #include "mosquitto_plugin.h"
 #include "room_mqtt_policy.h"
+#include "room_mqtt_store_binding.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
@@ -113,6 +114,68 @@ static unsigned fixture_deadline(const void *payload,uint32_t len,bool *expire_o
     }
     return 0;
 }
+/* Actual measurement path: the synthetic SHT40 bus exercises the existing
+ * acquisition code. The trusted staged result is owned by the broker task.
+ * The supervisor reads it only after the release/acquire completion flag. */
+static atomic_bool actual_mode;
+static atomic_uint stage_request,stage_done,stamp_drops;
+static room_mqtt_owner measurement_owner;
+static room_owner_result staged;
+static uint64_t bound_association,legacy_serial;
+typedef struct {uint64_t now;} actual_bus_state;
+static bool actual_wr(void *p,uint8_t cmd){(void)p;return cmd==0x94||cmd==0xfd;}
+static bool actual_rd(void *p,uint8_t *f,size_t n){
+    (void)p;CHECK(n==6);f[0]=0x60;f[1]=0;f[2]=sht40_crc(f[0],f[1]);
+    f[3]=0x80;f[4]=0;f[5]=sht40_crc(f[3],f[4]);return true;
+}
+static void actual_wait(void *p,uint32_t ms){((actual_bus_state*)p)->now+=ms;}
+static uint64_t actual_now(void *p){return ((actual_bus_state*)p)->now;}
+static void stage_pump(void){
+    unsigned request=atomic_load(&stage_request);
+    if(request==atomic_load(&stage_done))return;
+    CHECK(atomic_load(&actual_mode));
+    uint64_t association=atomic_load(&sensor_session);
+    actual_bus_state s={(uint64_t)atomic_load(&fixture_now_ms)+1000};
+    if(bound_association!=association){
+        room_owner_init(&measurement_owner);
+        CHECK(room_owner_bind(&measurement_owner,association,s.now));
+        bound_association=association;
+    }
+    CHECK(room_owner_configure(&measurement_owner,1000,0,s.now));
+    CHECK(room_owner_request(&measurement_owner,association,request,s.now,500));
+    room_bus b={&s,actual_wr,actual_rd,actual_wait,actual_now};
+    room_owner_poll(&measurement_owner,&b);
+    CHECK(room_owner_take(&measurement_owner,association,request,s.now,&staged));
+    CHECK(s.now<UINT32_MAX&&staged.deadline<UINT32_MAX);
+    atomic_store(&fixture_now_ms,(unsigned)s.now);
+    atomic_store(&stage_done,request);
+}
+bool room_mosq_capture_sample(uint64_t session,const void *payload,uint32_t len,uint64_t stamp[6]){
+    CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
+    unsigned now=atomic_load(&fixture_now_ms);
+    if(atomic_load(&actual_mode)){
+        room_store_stamp s;
+        if(!room_store_capture(&measurement_owner,&staged,session,payload,len,now,&s))return false;
+        stamp[0]=2;stamp[1]=s.association;stamp[2]=s.ticket;
+        stamp[3]=s.settings;stamp[4]=s.acquisition;stamp[5]=s.deadline;
+        return true;
+    }
+    bool advance=false;unsigned deadline=fixture_deadline(payload,len,&advance);
+    if(!session||now>=deadline||legacy_serial==UINT64_MAX)return false;
+    stamp[0]=1;stamp[1]=session;stamp[2]=++legacy_serial;
+    stamp[3]=1;stamp[4]=1;stamp[5]=deadline;return true;
+}
+bool room_mosq_sample_current(uint64_t session,const void *payload,uint32_t len,const uint64_t stamp[6]){
+    CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
+    unsigned now=atomic_load(&fixture_now_ms);
+    bool ok;
+    if(atomic_load(&actual_mode)){
+        room_store_stamp s={stamp[1],stamp[2],stamp[3],stamp[4],stamp[5]};
+        ok=stamp[0]==2&&room_store_current(&measurement_owner,&staged,&s,session,payload,len,now);
+        if(!ok)atomic_fetch_add(&stamp_drops,1u);
+    }else ok=stamp[0]==1&&stamp[1]==session&&stamp[2]&&stamp[3]&&stamp[4]&&now<stamp[5];
+    return ok;
+}
 static int authorize(uint64_t session,const char *user,const char *id,const char *requested,
                      const void *payload,uint32_t len,uint8_t qos,bool retain,int access){
     room_mqtt_op op;
@@ -129,7 +192,7 @@ static int authorize(uint64_t session,const char *user,const char *id,const char
     if(role==ROOM_MQTT_ROLE_RECEIVER)atomic_store(&reader_session,(unsigned)session);
     bool advance=false;
     unsigned now=atomic_load(&fixture_now_ms);
-    unsigned deadline=fixture_deadline(payload,len,&advance);
+    uint64_t deadline=atomic_load(&actual_mode)?UINT64_MAX:fixture_deadline(payload,len,&advance);
     bool ok=requested&&(!len||payload)&&room_mqtt_policy_allow(role,op,
         (room_mqtt_span){topic,sizeof topic-1},(room_mqtt_span){requested,strlen(requested)},
         qos,retain,len,now,deadline);
@@ -165,6 +228,7 @@ void room_fixture_origin_drop(void){
 static bool owner_stop_requested(void){
     CHECK(xTaskGetCurrentTaskHandle()==broker_owner);
     atomic_fetch_add(&owner_polls,1u);
+    stage_pump();
     bool requested=atomic_load(&stop_requested);
     if(requested)atomic_fetch_add(&stop_hits,1u);
     return requested;
@@ -356,6 +420,42 @@ static size_t settled_heap(unsigned batch){
     fflush(stdout);
     return free;
 }
+/* Supervisor requests a new acquisition; never mutates owner state. */
+static void next_stage(void){
+    unsigned wanted=atomic_fetch_add(&stage_request,1u)+1u;
+    int64_t deadline=esp_timer_get_time()+4000000;
+    while(atomic_load(&stage_done)!=wanted){
+        CHECK(esp_timer_get_time()<deadline);vTaskDelay(1);
+    }
+}
+static void qualify_actual_sample(unsigned cycle,int sender,int receiver){
+    unsigned drops=atomic_load(&stamp_drops);
+    atomic_store(&actual_mode,true);
+    next_stage();
+    char same[ROOM_MQTT_VALUE_CAP];memcpy(same,staged.sample.temperature,sizeof same);
+    publish(sender,topic,same);receive_value(receiver,same);ping(sender);ping(receiver);
+    publish(sender,topic,same);ping(sender);quiet(receiver);
+    CHECK(atomic_load(&stamp_drops)==drops+1);
+    /* Already routed real sample, then a new acquisition with identical bytes. */
+    next_stage();
+    atomic_store(&hold_seen,false);atomic_store(&hold_outbound,true);
+    publish(sender,topic,same);ping(sender);quiet(receiver);CHECK(atomic_load(&hold_seen));
+    next_stage();CHECK(!strcmp(same,staged.sample.temperature));
+    atomic_store(&hold_outbound,false);
+    publish(sender,topic,same);receive_value(receiver,same);ping(sender);ping(receiver);quiet(receiver);
+    CHECK(atomic_load(&stamp_drops)==drops+2);
+    /* Keep same acquisition and association, expire immutable captured deadline. */
+    next_stage();
+    atomic_store(&hold_seen,false);atomic_store(&hold_outbound,true);
+    publish(sender,topic,same);ping(sender);quiet(receiver);CHECK(atomic_load(&hold_seen));
+    atomic_store(&fixture_now_ms,(unsigned)staged.deadline);
+    atomic_store(&hold_outbound,false);
+    /* A new request forces broker processing of the previously held store. */
+    ping(sender);ping(receiver);quiet(receiver);
+    CHECK(atomic_load(&stamp_drops)==drops+3);
+    atomic_store(&actual_mode,false);
+    printf("MQTT_ACTUAL_STORE_BINDING_OK cycle=%u drops=3\n",cycle);
+}
 void app_main(void){
     CHECK(esp_netif_init()==ESP_OK);
     CHECK(esp_event_loop_create_default()==ESP_OK);
@@ -434,6 +534,7 @@ void app_main(void){
         CHECK(renewed>sid&&renewed>rid&&atomic_load(&reader_session)==rid);
         previous_sensor=renewed;previous_reader=rid;
         printf("MQTT_SESSION_RENEWAL_OK cycle=%u old=%u new=%u reader=%u\n",cycle,sid,renewed,rid);
+        qualify_actual_sample(cycle,sender,receiver);
         /* Request from the supervising task, with no further MQTT traffic. */
         int64_t requested_at=esp_timer_get_time();
         atomic_store(&stop_requested,true);
@@ -455,10 +556,10 @@ void app_main(void){
             printf("MQTT_LIFECYCLE_HEAP_OK baseline=%u after=%u tolerance=512\n",(unsigned)baseline,(unsigned)after);
         }
     }
-    CHECK(atomic_load(&auth_ok)==6 && atomic_load(&acl_write)==10 &&
+    CHECK(atomic_load(&auth_ok)==6 && atomic_load(&acl_write)==20 &&
         atomic_load(&acl_read)>=4 && atomic_load(&acl_sub)==2 && atomic_load(&stop_hits)==4);
     CHECK(atomic_load(&stale_write)==3 && atomic_load(&stale_read)==2 && atomic_load(&expiry_routed)==2);
-    CHECK(atomic_load(&origin_drops)==2);
+    CHECK(atomic_load(&origin_drops)==2 && atomic_load(&stamp_drops)==6);
     puts("MQTT_LIFECYCLE_PASS");fflush(stdout);
     /* The worker is idle; no active broker. QEMU harness ends the fixture. */
 }
