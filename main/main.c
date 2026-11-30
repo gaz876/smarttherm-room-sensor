@@ -1,4 +1,4 @@
-#include "room_measure.h"
+#include "room_mqtt_owner.h"
 #include "room_i2c_retry.h"
 #include "room_board.h"
 #include "room_runtime.h"
@@ -80,8 +80,9 @@ static bool same_settings(room_settings a, room_settings b) {
     return a.interval_ms==b.interval_ms && a.correction_mdeg==b.correction_mdeg;
 }
 /* Only the measurement owner writes NVS or changes the measurement model. */
-static void service_settings(room_measure *m, room_settings *active, room_settings defaults,
+static void service_settings(room_mqtt_owner *owner, room_settings *active, room_settings defaults,
                              room_settings_result *status, const room_settings_store *store) {
+    room_measure *m=&owner->measure;
     room_settings desired;
     bool reset;
     portENTER_CRITICAL(&snapshot_lock);
@@ -101,7 +102,7 @@ static void service_settings(room_measure *m, room_settings *active, room_settin
             if (result==ROOM_SETTINGS_MISSING) result=ROOM_SETTINGS_IO_ERROR;
         } else {
             if (!same_settings(*active,actual) || (*status!=ROOM_SETTINGS_OK && *status!=ROOM_SETTINGS_MISSING)) {
-                if (room_configure(m,actual.interval_ms,actual.correction_mdeg/1000.0))
+                if (room_owner_configure(owner,actual.interval_ms,actual.correction_mdeg/1000.0,(uint64_t)(esp_timer_get_time()/1000)))
                     *active=actual;
                 else result=ROOM_SETTINGS_IO_ERROR;
             }
@@ -173,7 +174,8 @@ static bool delete_bus(void *ctx) {
     return true;
 }
 void app_main(void) {
-    room_measure m;
+    room_mqtt_owner owner;
+    room_measure *m=&owner.measure;
     const room_settings defaults={CONFIG_ROOM_SAMPLE_INTERVAL_S*1000u,0};
     room_settings settings=defaults;
     room_settings_result settings_status=ROOM_SETTINGS_IO_ERROR;
@@ -186,10 +188,10 @@ void app_main(void) {
     }
     ESP_LOGI(TAG,"Measurement settings status=%d interval=%lu ms correction=%ld mdeg",
         (int)settings_status,(unsigned long)settings.interval_ms,(long)settings.correction_mdeg);
-    room_init(&m);
-    if (!room_configure(&m,settings.interval_ms,settings.correction_mdeg/1000.0) ||
+    room_owner_init(&owner);
+    if (!room_owner_configure(&owner,settings.interval_ms,settings.correction_mdeg/1000.0,now_ms(NULL)) ||
         !ROOM_I2C_PINS_VALID(CONFIG_ROOM_I2C_SDA, CONFIG_ROOM_I2C_SCL)) { ESP_LOGE(TAG,"Invalid configuration"); return; }
-    publish_snapshot(&m,settings,settings_status);
+    publish_snapshot(m,settings,settings_status);
     portENTER_CRITICAL(&snapshot_lock);
     command.ticket=0;
     command.state=ROOM_COMMAND_UNKNOWN;
@@ -205,22 +207,25 @@ void app_main(void) {
     room_bus io={NULL,tx,rx,wait_ms,now_ms};
     uint64_t retry_at=0;
     for (;;) {
-        service_settings(&m,&settings,defaults,&settings_status,nvs_status==ESP_OK ? &store : NULL);
+        service_settings(&owner,&settings,defaults,&settings_status,nvs_status==ESP_OK ? &store : NULL);
         if (!retry.ready) {
             if (now_ms(NULL)<retry_at) { wait_ms(NULL,50); continue; }
             uint32_t delay=room_i2c_prepare(&retry,&ops);
             if (delay) { retry_at=now_ms(NULL)+delay; wait_ms(NULL,50); continue; }
-            room_init(&m);
-            if (!room_configure(&m,settings.interval_ms,settings.correction_mdeg/1000.0)) return;
-            publish_snapshot(&m,settings,settings_status);
+            if (!room_owner_recover(&owner,now_ms(NULL))) {
+                publish_snapshot(m,settings,settings_status);
+                ESP_LOGE(TAG,"Measurement owner fault; restart required");
+                return;
+            }
+            publish_snapshot(m,settings,settings_status);
             io.ctx=sensor.dev;
             ESP_LOGI(TAG,"I2C ready; awaiting valid measurement");
         }
-        bool attempted=room_poll(&m,&io);
-        publish_snapshot(&m,settings,settings_status);
+        bool attempted=room_owner_poll(&owner,&io);
+        publish_snapshot(m,settings,settings_status);
         if (attempted) {
             sht40_sample s;
-            room_status status=room_snapshot(&m,now_ms(NULL),&s);
+            room_status status=room_snapshot(m,now_ms(NULL),&s);
             if (status==ROOM_OK) ESP_LOGI(TAG,"T=%.2f C RH=%.2f %%",s.temperature,s.humidity);
             else ESP_LOGW(TAG,"No valid measurement: %d",(int)status);
             uint32_t delay=room_i2c_observe(&retry,status==ROOM_OK,status==ROOM_IO_ERROR);

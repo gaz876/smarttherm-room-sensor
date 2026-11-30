@@ -6,6 +6,7 @@ static void clear(room_mqtt_owner *o) {
 }
 static void latch(room_mqtt_owner *o) {
     clear(o); o->fault=true; o->connected=false;
+    o->measure.sample=(sht40_sample){0}; o->measure.status=ROOM_INVALID;
 }
 static bool clock_ok(room_mqtt_owner *o,uint64_t now) {
     if(!o || o->fault) return false;
@@ -41,32 +42,41 @@ bool room_owner_request(room_mqtt_owner *o,uint64_t association,uint64_t ticket,
     o->received=now; o->deadline=now+ttl; o->baseline_acquisition=o->acquisition;
     o->pending=true; return true;
 }
-void room_owner_poll(room_mqtt_owner *o,const room_bus *bus) {
-    if(!o || o->fault) return;
-    if(!bus || !bus->now_ms) { latch(o); return; }
+bool room_owner_recover(room_mqtt_owner *o,uint64_t now) {
+    if(!clock_ok(o,now)) return false;
+    room_measure next;
+    room_init(&next);
+    if(!room_configure(&next,o->measure.interval_ms,o->measure.correction)) { latch(o); return false; }
+    clear(o); o->measure=next; return true;
+}
+bool room_owner_poll(room_mqtt_owner *o,const room_bus *bus) {
+    if(!o || o->fault) return false;
+    if(!bus || !bus->now_ms) { latch(o); return false; }
     uint64_t before=bus->now_ms(bus->ctx);
-    if(!clock_ok(o,before)) return;
-    if(o->acquisition==UINT64_MAX) { latch(o); return; }
+    if(!clock_ok(o,before)) return false;
+    if(o->acquisition==UINT64_MAX) { latch(o); return false; }
     bool attempted=room_poll(&o->measure,bus);
     uint64_t after=bus->now_ms(bus->ctx);
-    if(!clock_ok(o,after)) return;
+    if(!clock_ok(o,after)) return attempted;
     if(!attempted) {
         if(o->measure.status==ROOM_INVALID || o->measure.status==ROOM_IO_ERROR) clear(o);
-        return;
+        return false;
     }
     ++o->acquisition;
     /* Any new attempt supersedes an unsent sample, including failures. */
     if(o->ready || o->taken) clear(o);
-    if(!o->pending) return;
-    if(o->acquisition<=o->baseline_acquisition || before<o->received ||
-       o->measure.last_start_ms!=before ||
+    if(!o->pending) return true;
+    uint64_t start=o->measure.last_start_ms;
+    if(o->acquisition<=o->baseline_acquisition || start<o->received ||
+       start<before || start>after ||
        room_mqtt_sample_prepare(&o->measure,after,&o->result.sample)!=ROOM_OK ||
-       !o->result.sample.smarttherm_compatible || o->result.sample.measured_ms!=before) {
-        clear(o); return;
+       !o->result.sample.smarttherm_compatible || o->result.sample.measured_ms!=start) {
+        clear(o); return true;
     }
     o->result.id=(room_owner_id){o->association,o->ticket,o->settings,o->acquisition};
     o->result.deadline=o->deadline<o->result.sample.valid_until_ms?o->deadline:o->result.sample.valid_until_ms;
     o->pending=false; o->ready=true;
+    return true;
 }
 bool room_owner_current(room_mqtt_owner *o,const room_owner_result *r,uint64_t now) {
     if(!clock_ok(o,now) || !r || !o->connected || (!o->ready && !o->taken) || !r->sample.valid || !r->sample.smarttherm_compatible ||

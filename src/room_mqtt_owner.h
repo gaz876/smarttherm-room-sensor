@@ -24,8 +24,11 @@ bool room_owner_bind(room_mqtt_owner *, uint64_t association, uint64_t now);
 void room_owner_disconnect(room_mqtt_owner *, uint64_t association, uint64_t now);
 bool room_owner_configure(room_mqtt_owner *,uint32_t interval,double correction,uint64_t now);
 bool room_owner_request(room_mqtt_owner *,uint64_t association,uint64_t ticket,uint64_t now,uint64_t ttl);
-/* Poll regardless of request; acquisition ID changes on every attempted conversion. */
-void room_owner_poll(room_mqtt_owner *,const room_bus *);
+/* Reset the physical measurement model after bus recreation without resetting
+ * boot-local identities or settings. Cancel all pending/captured results. */
+bool room_owner_recover(room_mqtt_owner *,uint64_t now);
+/* Return true for a conversion attempt, including an unsuccessful one. */
+bool room_owner_poll(room_mqtt_owner *,const room_bus *);
 bool room_owner_take(room_mqtt_owner *,uint64_t association,uint64_t ticket,uint64_t now,room_owner_result *);
 /* Recheck a copied result immediately before handoff; not a receiver-side lease. */
 bool room_owner_current(room_mqtt_owner *,const room_owner_result *,uint64_t now);
