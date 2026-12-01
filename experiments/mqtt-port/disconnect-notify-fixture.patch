@@ -1,0 +1,29 @@
+diff --git a/components/mosquitto/mosquitto/src/context.c b/components/mosquitto/mosquitto/src/context.c
+--- a/components/mosquitto/mosquitto/src/context.c
++++ b/components/mosquitto/mosquitto/src/context.c
+@@ -127,7 +127,11 @@
+ void context__cleanup(struct mosquitto *context, bool force_free)
+ {
+ 	if(!context) return;
+-	context->room_session_id = 0;
++	/* Qualification-only hook: clear before notifying, exactly once. */
++	extern void room_mosq_session_closed(uint64_t id);
++	uint64_t room_retired_id = context->room_session_id;
++	context->room_session_id = 0;
++	if(room_retired_id) room_mosq_session_closed(room_retired_id);
+ 
+ 	if(force_free){
+ 		context->clean_start = true;
+@@ -220,7 +224,11 @@
+ 
+ void context__disconnect(struct mosquitto *context)
+ {
+-	context->room_session_id = 0;
++	/* Qualification-only hook: clear before notifying, exactly once. */
++	extern void room_mosq_session_closed(uint64_t id);
++	uint64_t room_retired_id = context->room_session_id;
++	context->room_session_id = 0;
++	if(room_retired_id) room_mosq_session_closed(room_retired_id);
+ 	if(mosquitto__get_state(context) == mosq_cs_disconnected){
+ 		return;
+ 	}
