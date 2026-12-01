@@ -1,0 +1,3 @@
+# Isolated sensor-to-broker qualification
+
+Real loopback Mosquitto with separate FreeRTOS measurement owner. Four positive exchanges across the existing logical restart sequence; two extra negative exchanges revoke a handoff before the broker capture or immediately after successful capture (deterministic test event). The real broker pre-packet callback must reject both, and the receiving socket must return PINGRESP rather than a PUBLISH. Synthetic SHT40 data and fixture-only trusted connection binding; not deployed authentication, hardware, controller compatibility, or packet retraction after construction. No production source changes.
