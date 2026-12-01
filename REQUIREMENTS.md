@@ -10,6 +10,8 @@ Experimental standalone ESP32-C3 / SHT40 firmware. Not ready for heating control
 - Individual web credentials, MQTT authentication and topic ACL, watchdog, no embedded secrets, no production dependencies. Fail closed on authentication errors.
 - Local browser OTA with integrity and compatibility checks and rollback. No automatic GitHub OTA. No graphs.
 
+- Optional cloud telemetry (default disabled): read-only available controller MQTT telemetry and room temperature/humidity, HTTPS every 60 s, bounded offline buffering, historical storage/read-only analysis, authenticated UI toggle, verified TLS and protected credentials, measured RAM/flash budget. Local heating and MQTT must operate without internet or cloud. Implement after local MQTT and before final firmware qualification; see docs/CLOUD_TELEMETRY_ARCHITECTURE.md.
+
 ## Engineering gates
 Use ESP-IDF, verify board pinout and dependency versions. Proposed I2C GPIO4/5 and address 0x44 require hardware verification. Host tests and target builds must pass; hardware and stale-temperature behavior must be verified before use with heating equipment. No live boiler testing until safe fallback is verified.
 

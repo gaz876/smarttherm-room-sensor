@@ -1,3 +1,8 @@
+## 2026-12-01 — Optional cloud telemetry architecture added (requirements only)
+
+- Add independent read-only local MQTT telemetry + room measurements, HTTPS every 60 s, optional authenticated UI toggle default OFF, bounded offline RAM queue, secure credentials, historical backend and read-only analysis export. See docs/CLOUD_TELEMETRY_ARCHITECTURE.md. No cloud-to-heating control or internet dependency. No code, workflow, cloud resource, credential, hardware or production changes.
+- Preserve current broker protected-start work at cfe0a4b663e48a684d7262a86ebf98f2780f6058. Complete MQTT lifecycle/authentication and local integration first; implement cloud telemetry as a separate stage before final firmware qualification, including memory and concurrent local-service regression gates. Controller telemetry mapping, RAM sizing, storage retention, cost and deployment remain unverified. No paid resources. Prior safety gates unchanged.
+
 ## 2026-12-01 — Offline broker protected-start gate PASS on host
 
 - New isolated wrapper of the existing lifecycle (unchanged input a23a3bf88312c94dbb11cba4c285f17e33584d7d). Explicit start requires trusted commissioning, credential-provider readiness, station readiness, no active setup and nonzero policy/station epochs. New evidence is strictly revision-ordered; epochs cannot regress even across incomplete observations. Revocation, policy/network replacement, or ambiguous observations close admission and request bounded retirement; no automatic restart or listener activation. An ordered observation return is not permission. Trusted owner, serialization, epoch production and actual worker retirement remain integration preconditions.
