@@ -1,0 +1,79 @@
+name: Isolated sensor handoff FreeRTOS QEMU
+on:
+  push:
+    branches: ['ci/mqtt-port-qualification-20261129']
+    paths: ['.github/workflows/sensor-handoff-qemu.yml']
+permissions: {}
+concurrency:
+  group: sensor-handoff-qemu
+  cancel-in-progress: true
+jobs:
+  qualify:
+    if: github.repository == 'gaz876/smarttherm-room-sensor' && github.ref == 'refs/heads/ci/mqtt-port-qualification-20261129' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Compile pinned handoff and exercise actual FreeRTOS tasks
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          source_sha=92fa0a6e389651fc0e9a36edbb952a755c795abb
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          git init -q "$work/repo"
+          git -C "$work/repo" -c credential.helper= fetch --no-tags --depth=1 https://github.com/gaz876/smarttherm-room-sensor.git "$source_sha"
+          test "$(git -C "$work/repo" rev-parse FETCH_HEAD)" = "$source_sha"
+          mkdir -p "$work/input/main"
+          for spec in '816eed5191b6e66a76f1ecb403cf970e70b5a7a1 src/room_mqtt_handoff.h main/room_mqtt_handoff.h' '18f187e5edd643c834da4e8dcff7d3ae72cad176 src/room_mqtt_handoff.c main/room_mqtt_handoff.c' '17fe3be4e697db8a8e95e2f79af0a2486261305f main/room_mqtt_handoff_idf.h main/room_mqtt_handoff_idf.h' '83b75ad18754cf9b293e3626afdba88e2ccf67b7 main/room_mqtt_handoff_idf.c main/room_mqtt_handoff_idf.c' 'ade1b6c247d78afc83ad14c537f6dd2362de9ee7 tests/mqtt_handoff_sdk_probe/main/probe.c main/probe.c' 'e252de8601d46dc29daf39d2565aac7c3ab40b4e tests/mqtt_handoff_sdk_probe/main/CMakeLists.txt main/CMakeLists.txt' 'ec3cf7a25ab23c99d4752598d385f9ad656e3fea tests/mqtt_port_sdk_probe/sdkconfig.defaults sdkconfig.defaults'; do
+            read -r expected source target <<< "$spec"
+            test "$(git -C "$work/repo" ls-tree "$source_sha" -- "$source" | cut -d' ' -f1)" = 100644
+            test "$(git -C "$work/repo" rev-parse "$source_sha:$source")" = "$expected"
+            git -C "$work/repo" show "$source_sha:$source" > "$work/input/$target"
+            test "$(git hash-object "$work/input/$target")" = "$expected"
+          done
+          test "$(find "$work/input" -type f | wc -l)" = 7
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(sensor_handoff_probe)' > "$work/input/CMakeLists.txt"
+          echo SENSOR_HANDOFF_INPUT_BLOBS_OK=7
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 -o "$work/input/qemu.tar.xz" https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-riscv32-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
+          test "$(stat -c %s "$work/input/qemu.tar.xz")" = 16842920
+          (cd "$work/input"; echo '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' | sha256sum -c -)
+          image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
+          docker pull --platform linux/amd64 "$image"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{json .RepoDigests}}' "$image"
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g --mount "type=bind,source=$work/input,target=/input,readonly" -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2 "$image" bash -euo pipefail -c '
+            test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+            git -C "$IDF_PATH" diff --quiet
+            git -C "$IDF_PATH" diff --cached --quiet
+            git -C "$IDF_PATH" submodule status --recursive > /tmp/submodules.txt
+            if grep -q "^[+U-]" /tmp/submodules.txt; then exit 1; fi
+            idf.py --version
+            riscv32-esp-elf-gcc --version
+            test "$(riscv32-esp-elf-gcc -dumpfullversion)" = 15.2.0
+            mkdir /tmp/sensor-handoff
+            cp -R --no-preserve=ownership /input/. /tmp/sensor-handoff/
+            cd /tmp/sensor-handoff
+            idf.py set-target esp32c3
+            idf.py build
+            grep -qx "CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y" sdkconfig
+            riscv32-esp-elf-nm build/sensor_handoff_probe.elf > /tmp/symbols
+            for sym in app_main room_handoff_idf_init room_handoff_idf_submit room_handoff_idf_complete room_handoff_idf_take room_handoff_submit room_handoff_complete room_handoff_take; do
+              grep -E "[[:space:]]$sym$" /tmp/symbols
+            done
+            sha256sum build/sensor_handoff_probe.elf build/sensor_handoff_probe.bin
+            echo SENSOR_HANDOFF_C3_LINK_OK
+            mkdir /tmp/qemu-tool
+            tar --no-same-owner --no-same-permissions -xJf /input/qemu.tar.xz -C /tmp/qemu-tool
+            export PATH="/tmp/qemu-tool/qemu/bin:$PATH"
+            qemu-system-riscv32 --version
+            rc=0
+            timeout --kill-after=5s 60s idf.py qemu --qemu-extra-args="-nic none" </dev/null > /tmp/qemu.log 2>&1 || rc=$?
+            tr -d "\r" < /tmp/qemu.log > /tmp/qemu-clean.log
+            cat /tmp/qemu-clean.log
+            test "$rc" = 0 || test "$rc" = 124
+            test "$(grep -Fxc "MQTT_HANDOFF_FREERTOS_PASS rounds=64" /tmp/qemu-clean.log)" = 1
+            if grep -E "MQTT_HANDOFF_FAIL|Guru Meditation|assert failed|abort.*was called|Stack canary|Task watchdog got triggered|Interrupt wdt timeout" /tmp/qemu-clean.log; then exit 1; fi
+            echo SENSOR_HANDOFF_C3_QEMU_PASS
+          '
