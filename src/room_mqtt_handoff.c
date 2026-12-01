@@ -55,3 +55,6 @@ bool room_handoff_take(room_handoff *h,room_handoff_id id,uint64_t now,uint64_t 
     *deadline=h->deadline;memcpy(out,h->bytes,ROOM_HANDOFF_REPLY);clear(h);return true;
 }
 void room_handoff_cancel(room_handoff *h,room_handoff_id id,uint64_t now){if(clock_ok(h,now)&&match(h,id))clear(h);}
+bool room_handoff_generation_current(room_handoff *h,room_handoff_id id,uint64_t now){
+    return clock_ok(h,now)&&h->open&&id.session&&id.serial&&id.session==h->session&&id.serial==h->serial;
+}

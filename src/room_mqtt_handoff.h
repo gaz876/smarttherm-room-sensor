@@ -27,4 +27,6 @@ bool room_handoff_begin(room_handoff *,uint64_t now,room_handoff_id *,uint64_t *
 bool room_handoff_complete(room_handoff *,room_handoff_id,uint64_t now,uint64_t deadline,const void *,size_t);
 bool room_handoff_take(room_handoff *,room_handoff_id,uint64_t now,uint64_t *,uint8_t [ROOM_HANDOFF_REPLY]);
 void room_handoff_cancel(room_handoff *,room_handoff_id,uint64_t now);
+/* A taken slot is empty; check the current session/serial without requiring a slot. */
+bool room_handoff_generation_current(room_handoff *,room_handoff_id,uint64_t now);
 #endif

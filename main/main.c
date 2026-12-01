@@ -1,4 +1,5 @@
 #include "room_mqtt_owner.h"
+#include "room_sensor_service.h"
 #include "room_i2c_retry.h"
 #include "room_board.h"
 #include "room_runtime.h"
@@ -14,6 +15,7 @@ _Static_assert(ROOM_I2C_PINS_VALID(CONFIG_ROOM_I2C_SDA, CONFIG_ROOM_I2C_SCL), "i
 static const char *TAG="room_sensor";
 _Static_assert(ROOM_SETTINGS_MIN_MS==ROOM_MIN_INTERVAL_MS && ROOM_SETTINGS_MAX_MS==ROOM_MAX_INTERVAL_MS, "settings interval mismatch");
 static portMUX_TYPE snapshot_lock=portMUX_INITIALIZER_UNLOCKED;
+static room_handoff_idf mqtt_handoff=ROOM_HANDOFF_IDF_INITIALIZER;
 static room_measure published;
 static room_settings_result published_settings=ROOM_SETTINGS_IO_ERROR;
 static room_settings published_config;
@@ -81,7 +83,8 @@ static bool same_settings(room_settings a, room_settings b) {
 }
 /* Only the measurement owner writes NVS or changes the measurement model. */
 static void service_settings(room_mqtt_owner *owner, room_settings *active, room_settings defaults,
-                             room_settings_result *status, const room_settings_store *store) {
+                             room_settings_result *status, const room_settings_store *store,
+                             room_sensor_service *exchange) {
     room_measure *m=&owner->measure;
     room_settings desired;
     bool reset;
@@ -91,6 +94,7 @@ static void service_settings(room_mqtt_owner *owner, room_settings *active, room
     reset=command.reset;
     portEXIT_CRITICAL(&snapshot_lock);
     if (!pending) return;
+    room_sensor_service_invalidate(exchange,&mqtt_handoff);
     if (reset) desired=defaults;
     room_settings_result result=room_settings_save(store,desired,reset);
     if (result==ROOM_SETTINGS_OK || result==ROOM_SETTINGS_UNCHANGED) {
@@ -111,6 +115,7 @@ static void service_settings(room_mqtt_owner *owner, room_settings *active, room
     /* Failed or ambiguous writes never change active settings. A later reboot may
      * load a record actually committed before a failure was reported. */
     *status=(result==ROOM_SETTINGS_OK || result==ROOM_SETTINGS_UNCHANGED) ? ROOM_SETTINGS_OK : result;
+    room_sensor_service_invalidate(exchange,&mqtt_handoff);
     portENTER_CRITICAL(&snapshot_lock);
     published=*m;
     published_config=*active;
@@ -175,6 +180,7 @@ static bool delete_bus(void *ctx) {
 }
 void app_main(void) {
     room_mqtt_owner owner;
+    room_sensor_service exchange={0};
     room_measure *m=&owner.measure;
     const room_settings defaults={CONFIG_ROOM_SAMPLE_INTERVAL_S*1000u,0};
     room_settings settings=defaults;
@@ -197,6 +203,8 @@ void app_main(void) {
     command.state=ROOM_COMMAND_UNKNOWN;
     runtime_ready=true;
     portEXIT_CRITICAL(&snapshot_lock);
+    /* Internal only: no session is opened and no listener is started here. */
+    if (!room_handoff_idf_init(&mqtt_handoff,ROOM_MAX_INTERVAL_MS)) ESP_LOGW(TAG,"MQTT handoff unavailable");
     if (!room_network_start(CONFIG_ROOM_WIFI_HMAC_KEY_ID)) ESP_LOGW(TAG,"Network task unavailable");
     sensor_i2c sensor={
         .cfg={.i2c_port=I2C_NUM_0,.sda_io_num=CONFIG_ROOM_I2C_SDA,
@@ -207,10 +215,11 @@ void app_main(void) {
     room_bus io={NULL,tx,rx,wait_ms,now_ms};
     uint64_t retry_at=0;
     for (;;) {
-        service_settings(&owner,&settings,defaults,&settings_status,nvs_status==ESP_OK ? &store : NULL);
+        service_settings(&owner,&settings,defaults,&settings_status,nvs_status==ESP_OK ? &store : NULL,&exchange);
         if (owner.fault) break;
         if (!retry.ready) {
             if (now_ms(NULL)<retry_at) { wait_ms(NULL,50); continue; }
+            room_sensor_service_invalidate(&exchange,&mqtt_handoff);
             uint32_t delay=room_i2c_prepare(&retry,&ops);
             if (delay) { retry_at=now_ms(NULL)+delay; wait_ms(NULL,50); continue; }
             if (!room_owner_recover(&owner,now_ms(NULL))) break;
@@ -218,7 +227,11 @@ void app_main(void) {
             io.ctx=sensor.dev;
             ESP_LOGI(TAG,"I2C ready; awaiting valid measurement");
         }
+        bool exchange_allowed=settings_status==ROOM_SETTINGS_OK || settings_status==ROOM_SETTINGS_MISSING;
+        if (exchange_allowed) room_sensor_service_begin(&exchange,&owner,&mqtt_handoff,now_ms(NULL));
+        else room_sensor_service_invalidate(&exchange,&mqtt_handoff);
         bool attempted=room_owner_poll(&owner,&io);
+        if (exchange_allowed) room_sensor_service_finish(&exchange,&owner,&mqtt_handoff,now_ms(NULL));
         publish_snapshot(m,settings,settings_status);
         if (owner.fault) break;
         if (attempted) {
@@ -228,6 +241,7 @@ void app_main(void) {
             else ESP_LOGW(TAG,"No valid measurement: %d",(int)status);
             uint32_t delay=room_i2c_observe(&retry,status==ROOM_OK,status==ROOM_IO_ERROR);
             if (delay) {
+                room_sensor_service_invalidate(&exchange,&mqtt_handoff);
                 io.ctx=NULL;
                 ESP_LOGW(TAG,"I2C recovery scheduled");
                 retry_at=now_ms(NULL)+delay;
@@ -246,6 +260,7 @@ void app_main(void) {
     runtime_ready=false;
     command.state=ROOM_COMMAND_UNKNOWN;
     portEXIT_CRITICAL(&snapshot_lock);
+    room_handoff_idf_stop(&mqtt_handoff);
     ESP_LOGE(TAG,"Measurement owner fault; restart required");
     if (retry.device && remove_device(&sensor)) retry.device=false;
     if (retry.bus && !retry.device) (void)delete_bus(&sensor);
