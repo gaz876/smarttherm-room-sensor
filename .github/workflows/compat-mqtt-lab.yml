@@ -122,6 +122,7 @@ jobs:
               cp /tmp/size.txt /kit/IDF-SIZE.txt
               printf "%s\n" "$GITHUB_SHA" > /kit/SOURCE_COMMIT
               stat -c "%s" build/room_sensor.bin > /kit/APP_SIZE_BYTES
+              chmod 0644 /kit/QEMU-ONLY-flash.bin /kit/QEMU-ONLY-virtual-efuse.bin /kit/QEMU-RESULT.txt /kit/IDF-SIZE.txt /kit/SOURCE_COMMIT /kit/APP_SIZE_BYTES
               echo ST_COMPAT_TARGET_AND_OTA_PASS
             '
           chmod 0700 "$RUNNER_TEMP/qemu-kit"
