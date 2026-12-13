@@ -3,7 +3,7 @@
 #if !defined(ROOM_COMPAT_QEMU_TLS_ONLY) || !ROOM_COMPAT_QEMU_TLS_ONLY
 #error "This isolated TLS fixture must never be in a device image"
 #endif
-#if !defined(CONFIG_ESP_TLS_SERVER) || !defined(CONFIG_LWIP_NETIF_LOOPBACK)
+#if !defined(CONFIG_MBEDTLS_TLS_SERVER) || !defined(CONFIG_LWIP_NETIF_LOOPBACK)
 #error "QEMU TLS needs the native TLS server and lwIP 127.0.0.1 loopback"
 #endif
 #include "room_compat_qemu_tls_pem.h"
