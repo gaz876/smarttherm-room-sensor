@@ -18,6 +18,9 @@
 void room_ota_qemu_fixture(void);
 #ifdef CONFIG_ROOM_COMPAT_QEMU_LOAD
 void room_compat_qemu_start(void);
+#ifdef CONFIG_ROOM_COMPAT_QEMU_TLS
+bool room_compat_qemu_tls_start(void);
+#endif
 #endif
 #endif
 #endif
@@ -201,6 +204,9 @@ void app_main(void) {
     if (nvs_status==ESP_OK) {
 #ifdef CONFIG_ROOM_COMPAT_QEMU_LOAD
         room_compat_qemu_start();
+#ifdef CONFIG_ROOM_COMPAT_QEMU_TLS
+        if (!room_compat_qemu_tls_start()) ESP_LOGE(TAG,"ROOM_QEMU_TLS_FAIL start");
+#endif
 #endif
         room_ota_qemu_fixture();
     }

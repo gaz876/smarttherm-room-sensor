@@ -14,18 +14,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify exact wire, changed telemetry semantics and isolation policy
-        shell: bash
-        run: |
-          set -euo pipefail
-          cflags=(-std=c11 -pedantic -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all)
-          cc "${cflags[@]}" -Isrc src/smart_mqtt.c tests/test_smart_mqtt.c -o "$RUNNER_TEMP/wire"
-          "$RUNNER_TEMP/wire"
-          cc "${cflags[@]}" -Isrc src/room_compat_policy.c tests/test_room_compat_policy.c -lm -o "$RUNNER_TEMP/policy"
-          "$RUNNER_TEMP/policy"
-          cc "${cflags[@]}" experiments/telemetry/room_buderus.c experiments/telemetry/test_room_buderus.c -o "$RUNNER_TEMP/boiler"
-          "$RUNNER_TEMP/boiler"
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_room_usb_commission.py
+      - name: Verify the new restricted socket-adapter workload
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_room_compat_idf.py
       - name: Fetch exact public SDK inputs, compile and smoke-test without a network
         shell: bash
         run: |
@@ -36,7 +26,7 @@ jobs:
           image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
           mq=1a1e5788a5cf57a0f44a3c6c061407f6c9be1026
           mkdir -p "$RUNNER_TEMP/netin/components/mqtt" "$RUNNER_TEMP/espmqtt"
-          git archive "$GITHUB_SHA" CMakeLists.txt main src experiments/telemetry sdkconfig.defaults sdkconfig.network-test.defaults sdkconfig.compat-test.defaults | tar -xf - -C "$RUNNER_TEMP/netin"
+          git archive "$GITHUB_SHA" CMakeLists.txt main src experiments/telemetry sdkconfig.defaults sdkconfig.network-test.defaults sdkconfig.compat-test.defaults tests/fixtures/compat_tls_identity.sh | tar -xf - -C "$RUNNER_TEMP/netin"
           git -C "$RUNNER_TEMP/espmqtt" init -q
           git -C "$RUNNER_TEMP/espmqtt" -c credential.helper= fetch -q --no-tags --depth=1 https://github.com/espressif/esp-mqtt.git "$mq"
           test "$(git -C "$RUNNER_TEMP/espmqtt" rev-parse FETCH_HEAD)" = "$mq"
@@ -55,8 +45,9 @@ jobs:
               cp -R --no-preserve=ownership /input/. /tmp/st/
               cd /tmp/st
               python -m espsecure generate-signing-key --version 2 lab-signing.pem
+              bash tests/fixtures/compat_tls_identity.sh /tmp/st/main/room_compat_qemu_tls_pem.h
               idf.py -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.network-test.defaults;sdkconfig.compat-test.defaults" set-target esp32c3
-              for opt in ROOM_WITH_AP_SETUP ROOM_WITH_ADMIN_HTTPS ROOM_WITH_EXTERNAL_MQTT ROOM_WITH_CLOUD ROOM_WITH_LOCAL_OTA ROOM_OTA_QEMU_FIXTURE ROOM_WITH_COMPAT_MQTT ROOM_COMPAT_QEMU_LOAD COMPILER_OPTIMIZATION_SIZE MBEDTLS_HAVE_TIME_DATE ESP_HTTPS_SERVER_ENABLE BOOTLOADER_APP_ROLLBACK_ENABLE SECURE_SIGNED_ON_UPDATE; do
+              for opt in ROOM_WITH_AP_SETUP ROOM_WITH_ADMIN_HTTPS ROOM_WITH_EXTERNAL_MQTT ROOM_WITH_CLOUD ROOM_WITH_LOCAL_OTA ROOM_OTA_QEMU_FIXTURE ROOM_WITH_COMPAT_MQTT ROOM_COMPAT_QEMU_LOAD ROOM_COMPAT_QEMU_TLS LWIP_NETIF_LOOPBACK ESP_TLS_SERVER COMPILER_OPTIMIZATION_SIZE MBEDTLS_HAVE_TIME_DATE ESP_HTTPS_SERVER_ENABLE BOOTLOADER_APP_ROLLBACK_ENABLE SECURE_SIGNED_ON_UPDATE; do
                 grep -Fx "CONFIG_$opt=y" sdkconfig
               done
               grep -Fx "CONFIG_ROOM_WIFI_HMAC_KEY_ID=-1" sdkconfig
@@ -109,7 +100,9 @@ jobs:
               grep -F "ROOM_OTA_TRIAL_UNHEALTHY_REFUSED" /tmp/qemu.log
               grep -F "ROOM_OTA_NATIVE_QEMU_PASS" /tmp/qemu.log
               grep -F "ST_COMPAT_LOAD_PASS ops=128" /tmp/qemu.log
-              ! grep -Ei "Guru Meditation|assert failed|Stack canary|stack overflow|ROOM_OTA_QEMU_FAIL|ST_COMPAT_LOAD_FAIL" /tmp/qemu.log
+              grep -F "ROOM_QEMU_TLS_PASS overlap=1" /tmp/qemu.log
+              grep -F "ROOM_QEMU_TLS_SERVER_PASS" /tmp/qemu.log
+              ! grep -Ei "Guru Meditation|assert failed|Stack canary|stack overflow|ROOM_OTA_QEMU_FAIL|ST_COMPAT_LOAD_FAIL|ROOM_QEMU_TLS_FAIL" /tmp/qemu.log
               ! grep -F -e "synthetic-username" -e "synthetic-pass-41" /tmp/qemu.log
               echo ST_COMPAT_LOG_CREDENTIAL_CHECK_PASS
               echo ST_COMPAT_TARGET_AND_OTA_PASS

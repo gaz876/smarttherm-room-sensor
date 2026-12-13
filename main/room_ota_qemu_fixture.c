@@ -17,8 +17,13 @@
 #include "freertos/task.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 
 #define CHECK(x) do { if (!(x)) {printf("ROOM_OTA_QEMU_FAIL %d\n",__LINE__);fflush(stdout);abort();} } while(0)
+#ifdef CONFIG_ROOM_COMPAT_QEMU_TLS
+static atomic_bool ota_active;
+bool room_compat_qemu_ota_active(void) {return atomic_load(&ota_active);}
+#endif
 typedef struct {
     const esp_partition_t *running;
     size_t off, corrupt_at;
@@ -32,6 +37,11 @@ static ssize_t pull(void *p,uint8_t *buf,size_t sz) {
     if (esp_partition_read(x->running,x->off,buf,sz)!=ESP_OK) return -1;
     if (x->corrupt_at>=x->off && x->corrupt_at-x->off<sz) buf[x->corrupt_at-x->off]^=1u;
     x->off+=sz;
+#ifdef CONFIG_ROOM_COMPAT_QEMU_TLS
+    /* Model a bounded request-body network wait so the native TLS workload
+     * is actually scheduled during signed OTA, not only before/after it. */
+    if ((x->off%65536u)==0u) vTaskDelay(pdMS_TO_TICKS(20)?pdMS_TO_TICKS(20):1);
+#endif
     return (ssize_t)sz;
 }
 static void marker(uint8_t v) {
@@ -69,6 +79,9 @@ static void fixture_task(void *arg) {
         CHECK(room_ota_reject_trial(allow,&x)==ESP_OK);
         esp_restart();
     }
+#ifdef CONFIG_ROOM_COMPAT_QEMU_TLS
+    atomic_store(&ota_active,true);
+#endif
     CHECK(step==0 && p->subtype==ESP_PARTITION_SUBTYPE_APP_OTA_0 && status==ESP_OTA_IMG_VALID);
     const esp_partition_pos_t loc={.offset=p->address,.size=p->size};
     esp_image_metadata_t meta={0};
@@ -91,6 +104,9 @@ static void fixture_task(void *arg) {
     CHECK(room_ota_select_boot(&receipt,allow,&x)==ESP_OK);
     printf("ROOM_OTA_NATIVE_STAGED_AND_SELECTED stack_free=%u\n",
            (unsigned)uxTaskGetStackHighWaterMark(NULL));fflush(stdout);
+#ifdef CONFIG_ROOM_COMPAT_QEMU_TLS
+    atomic_store(&ota_active,false);
+#endif
     esp_restart();
 }
 

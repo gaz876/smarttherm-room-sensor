@@ -53,6 +53,10 @@ config ROOM_COMPAT_QEMU_LOAD
     bool "Synthetic concurrent compatibility load (QEMU only)"
     depends on ROOM_OTA_QEMU_FIXTURE && ROOM_WITH_COMPAT_MQTT && ROOM_WITH_CLOUD
     default n
+config ROOM_COMPAT_QEMU_TLS
+    bool "Native mTLS loopback stress (generated ephemeral QEMU identity only)"
+    depends on ROOM_COMPAT_QEMU_LOAD && ROOM_WITH_ADMIN_HTTPS
+    default n
 config ROOM_WITH_USB_COMMISSION
     bool "One-time isolated USB commissioning image (no network)"
     depends on !ROOM_WITH_AP_SETUP && !ROOM_WITH_ADMIN_HTTPS && !ROOM_WITH_EXTERNAL_MQTT && !ROOM_WITH_CLOUD && !ROOM_WITH_COMPAT_MQTT
