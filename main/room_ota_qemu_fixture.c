@@ -13,6 +13,8 @@
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "nvs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -38,7 +40,8 @@ static void marker(uint8_t v) {
     CHECK(nvs_set_u8(h,"step",v)==ESP_OK && nvs_commit(h)==ESP_OK);
     nvs_close(h);
 }
-void room_ota_qemu_fixture(void) {
+static void fixture_task(void *arg) {
+    (void)arg;
     const esp_partition_t *p=esp_ota_get_running_partition();
     CHECK(p);
     esp_ota_img_states_t status;
@@ -54,7 +57,7 @@ void room_ota_qemu_fixture(void) {
         CHECK(p->subtype==ESP_PARTITION_SUBTYPE_APP_OTA_0 && status==ESP_OTA_IMG_VALID);
         puts("ROOM_OTA_NATIVE_QEMU_PASS signed upload, separate selection, missing sensor refuses confirmation, rollback");
         fflush(stdout);
-        return;
+        vTaskDelete(NULL);return;
     }
     if (step==1) {
         CHECK(p->subtype==ESP_PARTITION_SUBTYPE_APP_OTA_1 && status==ESP_OTA_IMG_PENDING_VERIFY);
@@ -76,7 +79,8 @@ void room_ota_qemu_fixture(void) {
     x.corrupt_at=meta.image_len-4096u+52u;
     CHECK(room_ota_upload(meta.image_len,pull,allow,&x,&receipt)!=ESP_OK);
     CHECK(esp_ota_get_boot_partition()->address==p->address);
-    puts("ROOM_OTA_CORRUPT_SIGNATURE_REFUSED");
+    printf("ROOM_OTA_CORRUPT_SIGNATURE_REFUSED stack_free=%u\n",
+           (unsigned)uxTaskGetStackHighWaterMark(NULL));
     x.off=0;x.corrupt_at=SIZE_MAX;
     CHECK(room_ota_upload(meta.image_len,pull,allow,&x,&receipt)==ESP_OK);
     CHECK(esp_ota_get_boot_partition()->address==p->address);
@@ -85,6 +89,12 @@ void room_ota_qemu_fixture(void) {
     CHECK(room_ota_select_boot(&wrong,allow,&x)!=ESP_OK);
     marker(1);
     CHECK(room_ota_select_boot(&receipt,allow,&x)==ESP_OK);
-    puts("ROOM_OTA_NATIVE_STAGED_AND_SELECTED");fflush(stdout);
+    printf("ROOM_OTA_NATIVE_STAGED_AND_SELECTED stack_free=%u\n",
+           (unsigned)uxTaskGetStackHighWaterMark(NULL));fflush(stdout);
     esp_restart();
+}
+
+
+void room_ota_qemu_fixture(void) {
+    CHECK(xTaskCreate(fixture_task,"ota_qemu",16384,NULL,3,NULL)==pdPASS);
 }

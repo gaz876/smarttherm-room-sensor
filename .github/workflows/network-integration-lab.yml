@@ -100,6 +100,6 @@ jobs:
               grep -F "ROOM_OTA_NATIVE_STAGED_AND_SELECTED" /tmp/qemu.log
               grep -F "ROOM_OTA_TRIAL_UNHEALTHY_REFUSED" /tmp/qemu.log
               grep -F "ROOM_OTA_NATIVE_QEMU_PASS" /tmp/qemu.log
-              ! grep -Ei "Guru Meditation|assert failed|Stack canary|ROOM_OTA_QEMU_FAIL" /tmp/qemu.log
+              ! grep -Ei "Guru Meditation|assert failed|Stack canary|stack overflow|ROOM_OTA_QEMU_FAIL" /tmp/qemu.log
               echo ST_NETWORK_LINK_AND_BOOT_PASS
             '

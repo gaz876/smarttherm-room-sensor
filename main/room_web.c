@@ -263,7 +263,11 @@ static void manage(void *unused) {
             cfg.httpd.if_name=&web.bound;
             cfg.httpd.max_open_sockets=2;cfg.httpd.max_uri_handlers=9;
             cfg.httpd.recv_wait_timeout=1;cfg.httpd.send_wait_timeout=1;
-            cfg.httpd.lru_purge_enable=false;cfg.httpd.stack_size=12288;
+            cfg.httpd.lru_purge_enable=false;
+            /* Native signature verification must not run on the small
+             * measurement stack. Size admission measured in QEMU fixture;
+             * real TLS/OTA coincident stack high-water still required. */
+            cfg.httpd.stack_size=ota_present()?16384u:8192u;
             cfg.tls_handshake_timeout_ms=3000;
             cfg.servercert=web.cert;cfg.servercert_len=web.cert_len;
             cfg.prvtkey_pem=web.key;cfg.prvtkey_len=web.key_len;
