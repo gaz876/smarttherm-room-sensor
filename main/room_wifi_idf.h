@@ -34,4 +34,7 @@ bool room_wifi_idf_init(const uint8_t *ssid,size_t ssid_len,const uint8_t *pass,
  * profile. No radio start until the first owner step with a bound provider. */
 bool room_wifi_idf_init_missing(void);
 bool room_wifi_idf_step(bool *manual_request);
+/* Owner-only, copied implementation name after live link/IP verification;
+ * no esp_netif pointer is shared across tasks or retained by services. */
+bool room_wifi_idf_sta_name(char *name, size_t capacity);
 #endif

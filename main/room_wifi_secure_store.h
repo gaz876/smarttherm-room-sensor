@@ -10,4 +10,14 @@ room_secure_status room_secure_load(room_enroll_profile *out);
 room_enroll_store room_secure_store(void);
 /* Separate read-only namespace. No identity writes or provisioning API. */
 room_secure_status room_secure_identity_load(room_setup_identity *out);
+/* Typed, read-only view of the same encrypted partition. Bootstrap owner
+ * only; never returns values from fallback NVS or an unverified key. */
+typedef enum {
+    ROOM_SECRET_WEB_CERT, ROOM_SECRET_WEB_KEY, ROOM_SECRET_WEB_CA, ROOM_SECRET_WEB_ORIGIN,
+    ROOM_SECRET_CLOUD_URL, ROOM_SECRET_CLOUD_TOKEN, ROOM_SECRET_MQTT_URI, ROOM_SECRET_MQTT_CA,
+    ROOM_SECRET_MQTT_USER, ROOM_SECRET_MQTT_PASS, ROOM_SECRET_MQTT_ID, ROOM_SECRET_MQTT_ROLE,
+    ROOM_SECRET_CONTROLLER_ID, ROOM_SECRET_TIME_SERVER,
+    ROOM_SERVICE_SECRET_COUNT
+} room_service_secret;
+bool room_secure_service_read(room_service_secret id, void *out, size_t cap, size_t *written);
 #endif

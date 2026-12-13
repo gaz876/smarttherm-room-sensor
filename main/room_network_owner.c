@@ -20,7 +20,13 @@ bool room_network_owner_prepare(unsigned key_id,
         goto done;
     }
     room_wifi_apsta_provider provider={0};
-    if (!room_wifi_identity_provider_init(&provider)) goto done;
+    if (!room_wifi_identity_provider_init(&provider)) {
+        /* No setup identity may prevent AP, not a valid commissioned STA.
+         * Identity initialization has not started the radio or HTTP backend. */
+        if (result==ROOM_SEC_VALID)
+            ok=room_wifi_idf_init(profile.ssid,profile.ssid_len,profile.pass,profile.pass_len);
+        goto done;
+    }
     if (result==ROOM_SEC_VALID) {
         if (!room_wifi_idf_init(profile.ssid,profile.ssid_len,profile.pass,profile.pass_len)) goto done;
         if (!room_wifi_apsta_link_bind(provider)) goto done;

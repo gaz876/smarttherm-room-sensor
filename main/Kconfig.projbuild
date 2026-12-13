@@ -17,4 +17,26 @@ config ROOM_WIFI_HMAC_KEY_ID
     default -1
     help
         Experimental only. Select an approved existing protected key; never creates a key.
+config ROOM_WITH_AP_SETUP
+    bool "Enable the commissioned Security 2 provisioning adapter"
+    default n
+    help
+        Requires a board-specific pre-provisioned protected identity.
+        No plaintext web setup, default secret, or automatic fallback AP.
+config ROOM_WITH_ADMIN_HTTPS
+    bool "Enable the commissioned mutual-TLS Russian LAN panel"
+    default n
+    help
+        Requires server certificate, private key, individual admin trust
+        anchor and approved HTTPS origin in protected local storage.
+config ROOM_WITH_EXTERNAL_MQTT
+    bool "Include the commissioned external TLS MQTT client"
+    default n
+config ROOM_WITH_CLOUD
+    bool "Include the independent opt-in HTTPS telemetry task"
+    default n
+config ROOM_WITH_LOCAL_OTA
+    bool "Include the separately authorized signed OTA handler"
+    depends on ROOM_WITH_ADMIN_HTTPS
+    default n
 endmenu

@@ -12,6 +12,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#ifdef CONFIG_ROOM_WITH_LOCAL_OTA
+#include "room_ota.h"
+#endif
 _Static_assert(ROOM_I2C_PINS_VALID(CONFIG_ROOM_I2C_SDA, CONFIG_ROOM_I2C_SCL), "invalid I2C pin mapping");
 static const char *TAG="room_sensor";
 _Static_assert(ROOM_SETTINGS_MIN_MS==ROOM_MIN_INTERVAL_MS && ROOM_SETTINGS_MAX_MS==ROOM_MAX_INTERVAL_MS, "settings interval mismatch");
@@ -215,8 +218,17 @@ void app_main(void) {
     const room_i2c_ops ops={&sensor,create_bus,add_device,reset_bus,remove_device,delete_bus};
     room_bus io={NULL,tx,rx,wait_ms,now_ms};
     uint64_t retry_at=0, resource_at=0;
+#ifdef CONFIG_ROOM_WITH_LOCAL_OTA
+    uint64_t health_at=0;
+#endif
     for (;;) {
         const uint64_t resource_now=now_ms(NULL);
+#ifdef CONFIG_ROOM_WITH_LOCAL_OTA
+        if (resource_now>=health_at) {
+            room_ota_health_poll();
+            health_at=resource_now+1000u;
+        }
+#endif
         if (resource_now>=resource_at) {
             room_memory_snapshot rs;
             if (room_memory_sample(&rs))

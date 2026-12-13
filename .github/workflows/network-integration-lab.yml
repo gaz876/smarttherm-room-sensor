@@ -1,0 +1,106 @@
+name: ESP32-C3 network integration lab
+on:
+  push:
+    branches: ['lab/network-integration-20261213']
+    paths: ['.github/workflows/network-integration-lab.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'gaz876/smarttherm-room-sensor' && github.ref == 'refs/heads/lab/network-integration-20261213'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check the updated commissioning gate and administrative request policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/room-owner"
+          mkdir "$work"
+          for f in room_network.c room_network_owner.c room_network_owner.h room_network.h; do cp "main/$f" "$work/$f"; done
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -Itests/mock_network_owner -I"$work" "$work/room_network.c" "$work/room_network_owner.c" tests/test_room_network_owner.c -o "$work/owner"
+          for mode in owner valid missing storage-error init-error station-error; do "$work/owner" "$mode"; done
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -Isrc src/room_admin_policy.c tests/test_room_admin_policy.c -o "$work/admin"
+          "$work/admin"
+      - name: Fetch exact public SDK inputs, compile and smoke-test without a network
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
+          mq=1a1e5788a5cf57a0f44a3c6c061407f6c9be1026
+          mkdir -p "$RUNNER_TEMP/netin/components/mqtt" "$RUNNER_TEMP/espmqtt"
+          git archive "$GITHUB_SHA" CMakeLists.txt main src experiments/telemetry sdkconfig.defaults sdkconfig.network-test.defaults | tar -xf - -C "$RUNNER_TEMP/netin"
+          git -C "$RUNNER_TEMP/espmqtt" init -q
+          git -C "$RUNNER_TEMP/espmqtt" -c credential.helper= fetch -q --no-tags --depth=1 https://github.com/espressif/esp-mqtt.git "$mq"
+          test "$(git -C "$RUNNER_TEMP/espmqtt" rev-parse FETCH_HEAD)" = "$mq"
+          git -C "$RUNNER_TEMP/espmqtt" archive "$mq" | tar -xf - -C "$RUNNER_TEMP/netin/components/mqtt"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120             -o "$RUNNER_TEMP/netin/qemu.tar.xz" https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-riscv32-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
+          printf '%s\n' '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' > "$RUNNER_TEMP/netin/QEMU_SHA256"
+          (cd "$RUNNER_TEMP/netin" && sha256sum -c QEMU_SHA256)
+          docker pull --platform linux/amd64 "$image"
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g             --mount "type=bind,source=$RUNNER_TEMP/netin,target=/input,readonly"             -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2             "$image" bash -euo pipefail -c '
+              umask 077
+              test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+              test "$(riscv32-esp-elf-gcc -dumpfullversion)" = 15.2.0
+              idf.py --version
+              mkdir /tmp/st /tmp/qemu
+              cp -R --no-preserve=ownership /input/. /tmp/st/
+              cd /tmp/st
+              python -m espsecure generate-signing-key --version 2 lab-signing.pem
+              idf.py -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.network-test.defaults" set-target esp32c3
+              for opt in ROOM_WITH_AP_SETUP ROOM_WITH_ADMIN_HTTPS ROOM_WITH_EXTERNAL_MQTT ROOM_WITH_CLOUD ROOM_WITH_LOCAL_OTA MBEDTLS_HAVE_TIME_DATE ESP_HTTPS_SERVER_ENABLE BOOTLOADER_APP_ROLLBACK_ENABLE SECURE_SIGNED_ON_UPDATE; do
+                grep -Fx "CONFIG_$opt=y" sdkconfig
+              done
+              grep -Fx "CONFIG_ROOM_WIFI_HMAC_KEY_ID=-1" sdkconfig
+              grep -Fx "CONFIG_MQTT_EVENT_QUEUE_SIZE=2" sdkconfig
+              ! grep -Eq "^CONFIG_(SECURE_BOOT|SECURE_FLASH_ENC_ENABLED|BOOTLOADER_APP_ANTI_ROLLBACK)=y" sdkconfig
+              idf.py build
+              idf.py size
+              riscv32-esp-elf-nm build/room_sensor.elf > /tmp/linked
+              for sym in room_http_backend_prepare_owner room_web_configure room_mqtt_client_start room_cloud_idf_start room_ota_upload room_ota_select_boot room_ota_confirm_trial; do
+                grep -E "[[:space:]]$sym$" /tmp/linked
+              done
+              sha256sum build/room_sensor.bin
+              tar --no-same-owner --no-same-permissions -xJf qemu.tar.xz -C /tmp/qemu
+              python - <<PY
+          import json, pathlib
+          p=pathlib.Path("build")
+          img=bytearray(b"\xff")*(4*1024*1024)
+          manifest=json.loads((p/"flasher_args.json").read_text())["flash_files"]
+          assert 0x120000 in {int(addr,16) for addr in manifest}
+          for off,name in manifest.items():
+              k=int(off,16)
+              data=(p/name).read_bytes()
+              assert 0<=k and k+len(data)<=len(img)
+              img[k:k+len(data)]=data
+          pathlib.Path("qemu-flash.bin").write_bytes(img)
+          # Virtual fixture only. ADC calibration version set solely to avoid
+          # a wait on the unmodelled ADC2 self-calibration interrupt in QEMU.
+          ef=bytearray(1024)
+          ef[38]=0x0c
+          ef[64]=1
+          pathlib.Path("qemu-virtual-efuse.bin").write_bytes(ef)
+          PY
+              rc=0
+              timeout --kill-after=3s 12s /tmp/qemu/qemu/bin/qemu-system-riscv32 -M esp32c3 -nographic -serial mon:stdio -nic none \
+                -drive file=qemu-flash.bin,if=mtd,format=raw \
+                -drive file=qemu-virtual-efuse.bin,if=none,format=raw,id=efuse \
+                -global driver=nvram.esp32c3.efuse,property=drive,value=efuse \
+                -global driver=timer.esp32c3.timg,property=wdt_disable,value=true \
+                </dev/null >/tmp/qemu.raw 2>&1 || rc=$?
+              test "$rc" = 124
+              tr -d "\r" < /tmp/qemu.raw >/tmp/qemu.log
+              cat /tmp/qemu.log
+              grep -F "Calling app_main()" /tmp/qemu.log
+              grep -F "Lab resources" /tmp/qemu.log
+              grep -F "I2C ready" /tmp/qemu.log
+              grep -F "No valid measurement" /tmp/qemu.log
+              ! grep -Ei "Guru Meditation|assert failed|Stack canary" /tmp/qemu.log
+              echo ST_NETWORK_LINK_AND_BOOT_PASS
+            '

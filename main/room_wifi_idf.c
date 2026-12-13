@@ -9,6 +9,7 @@
 #include "esp_wifi_default.h"
 #include "freertos/task.h"
 #include <stdatomic.h>
+#include <net/if.h>
 #include <string.h>
 
 ESP_EVENT_DEFINE_BASE(ROOM_WIFI_BARRIER);
@@ -244,4 +245,16 @@ bool room_wifi_idf_step(bool *manual_request) {
     /* Without an explicit local binding, BOOT still only reports a gesture. */
     wifi_owner_step(&w.owner,now,manual && w.bound,ready,event);
     return wifi_owner_online(&w.owner);
+}
+
+
+bool room_wifi_idf_sta_name(char *name,size_t capacity) {
+    if (!name || capacity<IFNAMSIZ || !room_wifi_idf_is_owner() || w.fatal ||
+        w.apsta || !wifi_owner_online(&w.owner) || !w.netif ||
+        observe().kind!=WIFI_EVENT_IP) return false;
+    struct ifreq i={0};
+    if (esp_netif_get_netif_impl_name(w.netif,i.ifr_name)!=ESP_OK ||
+        !i.ifr_name[0] || !memchr(i.ifr_name,0,sizeof i.ifr_name)) return false;
+    memcpy(name,i.ifr_name,IFNAMSIZ);
+    return true;
 }

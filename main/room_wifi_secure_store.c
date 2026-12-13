@@ -5,12 +5,15 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "nvs_sec_provider.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define PART "room_wifi"
 #define NS "network"
 #define KEY "profile"
 #define RECORD_SIZE 98u
 static bool attempted, ready, quarantined;
+static TaskHandle_t service_owner;
 /* Provider registration copies a pointer into the SDK default scheme; retain
  * the handle for the process lifetime. Do not deregister it. */
 static nvs_sec_scheme_t *scheme;
@@ -33,6 +36,7 @@ bool room_secure_init(unsigned key_id) {
     if (ok) ok=nvs_flash_secure_init_partition(PART,&cfg)==ESP_OK;
     enroll_wipe(&cfg,sizeof(cfg));
     ready=ok;
+    service_owner=ok?xTaskGetCurrentTaskHandle():NULL;
     return ok;
 }
 static bool usable(void *ctx) { (void)ctx; return ready&&!quarantined; }
@@ -97,4 +101,25 @@ room_secure_status room_secure_identity_load(room_setup_identity *out) {
     else if(err==ESP_OK&&room_id_decode(out,bytes,n))result=ROOM_SEC_VALID;
     enroll_wipe(bytes,sizeof(bytes));
     return result;
+}
+
+
+bool room_secure_service_read(room_service_secret id,void *out,size_t cap,size_t *written) {
+    static const char *const keys[ROOM_SERVICE_SECRET_COUNT]={
+        "web_cert","web_key","web_ca","web_origin","cloud_url","cloud_token",
+        "mqtt_host","mqtt_ca","mqtt_user","mqtt_pass","mqtt_id","mqtt_role","controller_id","time_server"
+    };
+    if (written) *written=0;
+    if (!out || !cap || cap>4096u) return false;
+    enroll_wipe(out,cap);
+    if (!written || id<0 || id>=ROOM_SERVICE_SECRET_COUNT || !service_owner ||
+        service_owner!=xTaskGetCurrentTaskHandle() || !usable(NULL)) return false;
+    nvs_handle_t h;
+    if (nvs_open_from_partition(PART,"room_services",NVS_READONLY,&h)!=ESP_OK) return false;
+    size_t n=cap;
+    esp_err_t r=nvs_get_blob(h,keys[id],out,&n);
+    nvs_close(h);
+    if (r!=ESP_OK || !n || n>cap) {enroll_wipe(out,cap);return false;}
+    *written=n;
+    return true;
 }

@@ -55,7 +55,7 @@ static void owner_cases(void){
     clear();storage=ROOM_SEC_MISSING;check(0,NULL,false,ROOM_SEC_MISSING,"ILW");
     clear();check(0,NULL,true,ROOM_SEC_VALID,"ILSW");
     clear();station_ok=false;check(0,NULL,false,ROOM_SEC_VALID,"ILSW");
-    clear();identity_ok=false;check(0,&b,false,ROOM_SEC_VALID,"ILPW");
+    clear();identity_ok=false;check(0,&b,true,ROOM_SEC_VALID,"ILPSW");
     clear();station_ok=false;check(0,&b,false,ROOM_SEC_VALID,"ILPSW");
     clear();bind_ok=false;check(0,&b,false,ROOM_SEC_VALID,"ILPSBW");
     clear();attach_ok=false;check(0,&b,false,ROOM_SEC_VALID,"ILPSBAW");
