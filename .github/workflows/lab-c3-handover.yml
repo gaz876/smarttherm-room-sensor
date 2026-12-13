@@ -27,6 +27,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
           mkdir -p "$RUNNER_TEMP/input" "$RUNNER_TEMP/firmware"
+          # The pinned SDK runs as a non-root UID different from the host runner.
+          chmod 0733 "$RUNNER_TEMP/firmware"
           git archive "$GITHUB_SHA" CMakeLists.txt main src sdkconfig.defaults | tar -xf - -C "$RUNNER_TEMP/input"
           docker pull --platform linux/amd64 "$image"
           docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g             --mount "type=bind,source=$RUNNER_TEMP/input,target=/input,readonly"             --mount "type=bind,source=$RUNNER_TEMP/firmware,target=/output"             -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2             "$image" bash -euo pipefail -c '
@@ -51,6 +53,7 @@ jobs:
               python -m esptool --chip esp32c3 image-info build/room_sensor.bin | tee /output/IMAGE-INFO.txt
               cp build/bootloader/bootloader.bin build/partition_table/partition-table.bin build/room_sensor.bin build/flasher_args.json /output/
             '
+          chmod 0700 "$RUNNER_TEMP/firmware"
           python3 - "$RUNNER_TEMP/firmware" <<'PY'
           import json, pathlib, sys
           f = pathlib.Path(sys.argv[1])
@@ -66,6 +69,7 @@ jobs:
           cd "$RUNNER_TEMP/firmware"
           sha256sum bootloader.bin partition-table.bin room_sensor.bin flasher_args.json IDF-SIZE.txt IMAGE-INFO.txt SOURCE_COMMIT > SHA256SUMS
           sha256sum -c SHA256SUMS
+          python3 "$GITHUB_WORKSPACE/tools/verify_lab_bundle.py" "$RUNNER_TEMP/firmware" "$GITHUB_SHA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: smarttherm-esp32c3-measurement-lab
