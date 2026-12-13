@@ -40,6 +40,7 @@ jobs:
           git -C "$RUNNER_TEMP/espmqtt" -c credential.helper= fetch -q --no-tags --depth=1 https://github.com/espressif/esp-mqtt.git "$mq"
           test "$(git -C "$RUNNER_TEMP/espmqtt" rev-parse FETCH_HEAD)" = "$mq"
           git -C "$RUNNER_TEMP/espmqtt" archive "$mq" | tar -xf - -C "$RUNNER_TEMP/netin/components/mqtt"
+          test -f "$RUNNER_TEMP/netin/components/mqtt/include/mqtt_client.h"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120             -o "$RUNNER_TEMP/netin/qemu.tar.xz" https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20260417/qemu-riscv32-softmmu-esp_develop_9.2.2_20260417-x86_64-linux-gnu.tar.xz
           printf '%s\n' '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' > "$RUNNER_TEMP/netin/QEMU_SHA256"
           (cd "$RUNNER_TEMP/netin" && sha256sum -c QEMU_SHA256)
