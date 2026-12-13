@@ -213,8 +213,16 @@ void app_main(void) {
     room_i2c_retry retry={0};
     const room_i2c_ops ops={&sensor,create_bus,add_device,reset_bus,remove_device,delete_bus};
     room_bus io={NULL,tx,rx,wait_ms,now_ms};
-    uint64_t retry_at=0;
+    uint64_t retry_at=0, resource_at=0;
     for (;;) {
+        const uint64_t resource_now=now_ms(NULL);
+        if (resource_now>=resource_at) {
+            room_memory_snapshot rs;
+            if (room_memory_sample(&rs))
+                ESP_LOGI(TAG,"Lab resources internal_free=%zu internal_min=%zu internal_largest=%zu measurement_stack_min=%zu",
+                         rs.free_internal,rs.minimum_internal,rs.largest_internal,rs.task_stack_min);
+            resource_at=resource_now+60000u;
+        }
         service_settings(&owner,&settings,defaults,&settings_status,nvs_status==ESP_OK ? &store : NULL,&exchange);
         if (owner.fault) break;
         if (!retry.ready) {

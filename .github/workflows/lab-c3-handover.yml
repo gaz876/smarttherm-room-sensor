@@ -1,0 +1,73 @@
+name: ESP32-C3 measurement laboratory handover
+on:
+  push:
+    branches: ['lab/c3-handover-20261213']
+    paths: ['.github/workflows/lab-c3-handover.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'gaz876/smarttherm-room-sensor' && github.ref == 'refs/heads/lab/c3-handover-20261213'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Qualify the isolated cloud queue
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -Isrc src/room_cloud_queue.c tests/test_room_cloud_queue.c -lm -o "$RUNNER_TEMP/rr-queue"
+          "$RUNNER_TEMP/rr-queue"
+      - name: Compile the measured standalone profile with no SDK network
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
+          mkdir -p "$RUNNER_TEMP/input" "$RUNNER_TEMP/firmware"
+          git archive "$GITHUB_SHA" CMakeLists.txt main src sdkconfig.defaults | tar -xf - -C "$RUNNER_TEMP/input"
+          docker pull --platform linux/amd64 "$image"
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g             --mount "type=bind,source=$RUNNER_TEMP/input,target=/input,readonly"             --mount "type=bind,source=$RUNNER_TEMP/firmware,target=/output"             -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2             "$image" bash -euo pipefail -c '
+              umask 022
+              test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+              git -C "$IDF_PATH" diff --quiet
+              git -C "$IDF_PATH" diff --cached --quiet
+              git -C "$IDF_PATH" submodule status --recursive > /tmp/submodules.txt
+              if grep -q "^[+U-]" /tmp/submodules.txt; then exit 1; fi
+              test "$(riscv32-esp-elf-gcc -dumpfullversion)" = 15.2.0
+              idf.py --version
+              mkdir /tmp/room_sensor
+              cp -R --no-preserve=ownership /input/. /tmp/room_sensor/
+              cd /tmp/room_sensor
+              idf.py set-target esp32c3
+              idf.py build
+              grep -Fx "CONFIG_ROOM_WIFI_HMAC_KEY_ID=-1" sdkconfig
+              grep -Fx "CONFIG_ROOM_I2C_SDA=4" sdkconfig
+              grep -Fx "CONFIG_ROOM_I2C_SCL=5" sdkconfig
+              ! grep -Eq "^CONFIG_(NVS_ENCRYPTION|SECURE_FLASH_ENC_ENABLED|SECURE_BOOT|BOOTLOADER_APP_ROLLBACK_ENABLE)=y" sdkconfig
+              idf.py size | tee /output/IDF-SIZE.txt
+              python -m esptool --chip esp32c3 image-info build/room_sensor.bin | tee /output/IMAGE-INFO.txt
+              cp build/bootloader/bootloader.bin build/partition_table/partition-table.bin build/room_sensor.bin build/flasher_args.json /output/
+            '
+          python3 - "$RUNNER_TEMP/firmware" <<'PY'
+          import json, pathlib, sys
+          f = pathlib.Path(sys.argv[1])
+          data = json.loads((f / 'flasher_args.json').read_text())
+          assert {int(k,16):pathlib.PurePosixPath(v).name for k,v in data['flash_files'].items()} == {
+              0:'bootloader.bin',0x8000:'partition-table.bin',0x120000:'room_sensor.bin'}
+          assert (f/'room_sensor.bin').stat().st_size < 2*1024*1024
+          assert (f/'room_sensor.bin').read_bytes()[:1] == b'\xe9'
+          assert (f/'bootloader.bin').read_bytes()[:1] == b'\xe9'
+          print("ST_C3_ARTIFACT_LAYOUT_PASS", (f/'room_sensor.bin').stat().st_size)
+          PY
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/firmware/SOURCE_COMMIT"
+          cd "$RUNNER_TEMP/firmware"
+          sha256sum bootloader.bin partition-table.bin room_sensor.bin flasher_args.json IDF-SIZE.txt IMAGE-INFO.txt SOURCE_COMMIT > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smarttherm-esp32c3-measurement-lab
+          path: ${{ runner.temp }}/firmware/
+          if-no-files-found: error
+          retention-days: 7
