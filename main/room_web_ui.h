@@ -19,7 +19,8 @@ static const char room_web_html[]=
 "<input id='image' type='file' accept='.bin' aria-label='Образ прошивки'> "
 "<button id='stage'>Проверить и записать в резервный слот</button> "
 "<button id='apply' disabled>Выбрать образ для следующего запуска</button> "
-"<button id='accept'>Подтвердить пробный запуск</button>"
+"<button id='accept'>Подтвердить пробный запуск</button> "
+"<button id='reject'>Откатить пробный запуск</button>"
 "<script src='/panel.js' defer></script></html>";
 static const char room_web_js[]=
 "'use strict';const by=id=>document.getElementById(id);let receipt='',initial=true;"
@@ -35,7 +36,7 @@ static const char room_web_js[]=
 "by('cloudstate').textContent=v.cloud_supported?((v.cloud_on?'Включена':'Выключена')+'; в очереди: '+v.pending+'; пропуски: '+v.dropped):'Недоступна в этой сборке';"
 "if(initial&&v.interval_s){by('interval').value=v.interval_s;by('correction').value=v.correction/1000;initial=false;}"
 "for(const id of ['enable','disable'])by(id).disabled=!v.cloud_supported;"
-"for(const id of ['image','stage','accept'])by(id).disabled=!v.ota_supported;"
+"for(const id of ['image','stage','accept','reject'])by(id).disabled=!v.ota_supported;"
 "}catch{msg('Диагностика сейчас недоступна');}}"
 "function action(btn,fn){by(btn).onclick=()=>Promise.resolve().then(fn).catch(e=>msg(e.message));}"
 "by('settings').onsubmit=e=>{e.preventDefault();const a=by('interval').value,b=Math.round(Number(by('correction').value)*1000);"
@@ -48,5 +49,6 @@ static const char room_web_js[]=
 "action('apply',async()=>{if(receipt&&confirm('Выбрать этот образ для следующей перезагрузки?'))"
 "{msg(await post('/api/ota/select',receipt));receipt='';by('apply').disabled=true;}});"
 "action('accept',async()=>{if(confirm('Подтвердить проверенный пробный запуск?'))msg(await post('/api/ota/accept','1'));});"
+"action('reject',async()=>{if(confirm('Вернуться к предыдущему образу при перезагрузке?'))msg(await post('/api/ota/reject','1'));});"
 "refresh();setInterval(refresh,5000);";
 #endif

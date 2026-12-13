@@ -202,7 +202,7 @@ esp_err_t room_ota_reject_trial(room_ota_auth auth,void *ctx) {
     if(!auth(ctx,ROOM_OTA_REJECT_TRIAL)||!take())return ESP_ERR_INVALID_STATE;
     /* Only after an independently approved response has drained. Success restarts. */
     esp_err_t err=trial()&&esp_ota_check_rollback_is_possible()&&auth(ctx,ROOM_OTA_REJECT_TRIAL)
-        ?esp_ota_mark_app_invalid_rollback_and_reboot():ESP_ERR_INVALID_STATE;
+        ?esp_ota_mark_app_invalid_rollback():ESP_ERR_INVALID_STATE;
     release();
     return err;
 }

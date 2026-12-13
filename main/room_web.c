@@ -218,6 +218,13 @@ static esp_err_t accept_ota(httpd_req_t *r) {
         room_ota_confirm_trial(ota_auth,&x)!=ESP_OK) return error(r,HTTPD_400_BAD_REQUEST);
     return send_text(r,"Пробный запуск подтверждён.");
 }
+static esp_err_t reject_ota(httpd_req_t *r) {
+    if (!ota_present() || !allow(r,true)) return error(r,HTTPD_403_FORBIDDEN);
+    char body[3];ota_context x={r,ROOM_OTA_REJECT_TRIAL};
+    if (!read_short(r,body,sizeof body) || r->content_len!=1 || body[0]!='1' ||
+        room_ota_reject_trial(ota_auth,&x)!=ESP_OK) return error(r,HTTPD_400_BAD_REQUEST);
+    return send_text(r,"Откат выбран. Перезагрузка не выполнена.");
+}
 #endif
 static bool register_routes(httpd_handle_t h) {
     const httpd_uri_t u[]={
@@ -230,6 +237,7 @@ static bool register_routes(httpd_handle_t h) {
         {.uri="/api/ota/upload",.method=HTTP_POST,.handler=upload},
         {.uri="/api/ota/select",.method=HTTP_POST,.handler=select_ota},
         {.uri="/api/ota/accept",.method=HTTP_POST,.handler=accept_ota},
+        {.uri="/api/ota/reject",.method=HTTP_POST,.handler=reject_ota},
 #endif
     };
     for (size_t i=0;i<sizeof u/sizeof *u;i++) if (httpd_register_uri_handler(h,&u[i])!=ESP_OK) return false;
@@ -253,7 +261,7 @@ static void manage(void *unused) {
             httpd_ssl_config_t cfg=HTTPD_SSL_CONFIG_DEFAULT();
             memcpy(web.bound.ifr_name,name,sizeof name);
             cfg.httpd.if_name=&web.bound;
-            cfg.httpd.max_open_sockets=2;cfg.httpd.max_uri_handlers=8;
+            cfg.httpd.max_open_sockets=2;cfg.httpd.max_uri_handlers=9;
             cfg.httpd.recv_wait_timeout=1;cfg.httpd.send_wait_timeout=1;
             cfg.httpd.lru_purge_enable=false;cfg.httpd.stack_size=12288;
             cfg.tls_handshake_timeout_ms=3000;

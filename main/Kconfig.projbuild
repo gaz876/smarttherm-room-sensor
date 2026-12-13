@@ -39,4 +39,8 @@ config ROOM_WITH_LOCAL_OTA
     bool "Include the separately authorized signed OTA handler"
     depends on ROOM_WITH_ADMIN_HTTPS
     default n
+config ROOM_OTA_QEMU_FIXTURE
+    bool "Disposable QEMU-only signed OTA integration fixture (never flash hardware)"
+    depends on ROOM_WITH_LOCAL_OTA && ROOM_WIFI_HMAC_KEY_ID = -1
+    default n
 endmenu

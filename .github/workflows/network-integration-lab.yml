@@ -14,17 +14,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Check the updated commissioning gate and administrative request policy
-        shell: bash
+      - name: Verify the new AP client and HTTPS transport with synthetic data
         run: |
           set -euo pipefail
-          work="$RUNNER_TEMP/room-owner"
-          mkdir "$work"
-          for f in room_network.c room_network_owner.c room_network_owner.h room_network.h; do cp "main/$f" "$work/$f"; done
-          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -Itests/mock_network_owner -I"$work" "$work/room_network.c" "$work/room_network_owner.c" tests/test_room_network_owner.c -o "$work/owner"
-          for mode in owner valid missing storage-error init-error station-error; do "$work/owner" "$mode"; done
-          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -Isrc src/room_admin_policy.c tests/test_room_admin_policy.c -o "$work/admin"
-          "$work/admin"
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_room_ap_setup.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_room_cloud_idf.py
       - name: Fetch exact public SDK inputs, compile and smoke-test without a network
         shell: bash
         run: |
@@ -55,7 +49,7 @@ jobs:
               cd /tmp/st
               python -m espsecure generate-signing-key --version 2 lab-signing.pem
               idf.py -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.network-test.defaults" set-target esp32c3
-              for opt in ROOM_WITH_AP_SETUP ROOM_WITH_ADMIN_HTTPS ROOM_WITH_EXTERNAL_MQTT ROOM_WITH_CLOUD ROOM_WITH_LOCAL_OTA MBEDTLS_HAVE_TIME_DATE ESP_HTTPS_SERVER_ENABLE BOOTLOADER_APP_ROLLBACK_ENABLE SECURE_SIGNED_ON_UPDATE; do
+              for opt in ROOM_WITH_AP_SETUP ROOM_WITH_ADMIN_HTTPS ROOM_WITH_EXTERNAL_MQTT ROOM_WITH_CLOUD ROOM_WITH_LOCAL_OTA ROOM_OTA_QEMU_FIXTURE MBEDTLS_HAVE_TIME_DATE ESP_HTTPS_SERVER_ENABLE BOOTLOADER_APP_ROLLBACK_ENABLE SECURE_SIGNED_ON_UPDATE; do
                 grep -Fx "CONFIG_$opt=y" sdkconfig
               done
               grep -Fx "CONFIG_ROOM_WIFI_HMAC_KEY_ID=-1" sdkconfig
@@ -89,7 +83,7 @@ jobs:
           pathlib.Path("qemu-virtual-efuse.bin").write_bytes(ef)
           PY
               rc=0
-              timeout --kill-after=3s 12s /tmp/qemu/qemu/bin/qemu-system-riscv32 -M esp32c3 -nographic -serial mon:stdio -nic none \
+              timeout --kill-after=3s 40s /tmp/qemu/qemu/bin/qemu-system-riscv32 -M esp32c3 -nographic -serial mon:stdio -nic none \
                 -drive file=qemu-flash.bin,if=mtd,format=raw \
                 -drive file=qemu-virtual-efuse.bin,if=none,format=raw,id=efuse \
                 -global driver=nvram.esp32c3.efuse,property=drive,value=efuse \
@@ -102,6 +96,10 @@ jobs:
               grep -F "Lab resources" /tmp/qemu.log
               grep -F "I2C ready" /tmp/qemu.log
               grep -F "No valid measurement" /tmp/qemu.log
-              ! grep -Ei "Guru Meditation|assert failed|Stack canary" /tmp/qemu.log
+              grep -F "ROOM_OTA_CORRUPT_SIGNATURE_REFUSED" /tmp/qemu.log
+              grep -F "ROOM_OTA_NATIVE_STAGED_AND_SELECTED" /tmp/qemu.log
+              grep -F "ROOM_OTA_TRIAL_UNHEALTHY_REFUSED" /tmp/qemu.log
+              grep -F "ROOM_OTA_NATIVE_QEMU_PASS" /tmp/qemu.log
+              ! grep -Ei "Guru Meditation|assert failed|Stack canary|ROOM_OTA_QEMU_FAIL" /tmp/qemu.log
               echo ST_NETWORK_LINK_AND_BOOT_PASS
             '

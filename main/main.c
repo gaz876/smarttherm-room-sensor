@@ -14,6 +14,9 @@
 #include "sdkconfig.h"
 #ifdef CONFIG_ROOM_WITH_LOCAL_OTA
 #include "room_ota.h"
+#ifdef CONFIG_ROOM_OTA_QEMU_FIXTURE
+void room_ota_qemu_fixture(void);
+#endif
 #endif
 _Static_assert(ROOM_I2C_PINS_VALID(CONFIG_ROOM_I2C_SDA, CONFIG_ROOM_I2C_SCL), "invalid I2C pin mapping");
 static const char *TAG="room_sensor";
@@ -191,6 +194,9 @@ void app_main(void) {
     room_settings_result settings_status=ROOM_SETTINGS_IO_ERROR;
     esp_err_t nvs_status=nvs_flash_init();
     const room_settings_store store=room_nvs_store();
+#ifdef CONFIG_ROOM_OTA_QEMU_FIXTURE
+    if (nvs_status==ESP_OK) room_ota_qemu_fixture();
+#endif
     if (nvs_status==ESP_OK) {
         settings_status=room_settings_load(&store,defaults,&settings);
     } else {
