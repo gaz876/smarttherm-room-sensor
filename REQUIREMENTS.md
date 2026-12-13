@@ -1,18 +1,22 @@
-# SmartTherm room sensor
+# SmartTherm Room Sensor acceptance contract
 
-Experimental standalone ESP32-C3 / SHT40 firmware. Not ready for heating control.
+Standalone ESP32-C3 + SHT40 room sensor. The SmartTherm controller, its firmware,
+the boiler and heating algorithm are out of scope. See the [archived original
+requirements](docs/history/REQUIREMENTS-20261202.md) for all existing items.
 
-## Requirements
-- Temperature and humidity; configurable sampling (default 10 s), temperature-only correction, factory-calibrated humidity without user offset, CRC validation and explicit invalid/stale state.
-- Wi-Fi 2.4 GHz; protected initial phone setup, persistent configuration, indefinite reconnect with backoff, manual BOOT setup, no automatic AP on connection loss; DHCP or static IP.
-- Local MQTT broker and external broker client modes; configurable topics, indoor/outdoor sources, multiple sensors and reconnect. Verify SmartTherm protocol compatibility before implementation.
-- Russian responsive web UI: measurements, age, IP, RSSI, clients, sensor status, firmware, heap, uptime and reset reason; authenticated reboot and factory reset with confirmation.
-- Individual web credentials, MQTT authentication and topic ACL, watchdog, no embedded secrets, no production dependencies. Fail closed on authentication errors.
-- Local browser OTA with integrity and compatibility checks and rollback. No automatic GitHub OTA. No graphs.
+| Area | Acceptance requirement |
+|---|---|
+| Measurement | Temperature and humidity every 10 s by default, configurable interval, temperature-only correction, persistent settings, CRC validation, explicit invalid/stale, bounded I²C recovery. |
+| Wi-Fi | Protected initial phone AP enrollment, persistent credentials and configuration, DHCP/static options, manual BOOT setup where supported and indefinite bounded-backoff STA recovery; no spontaneous AP. |
+| MQTT | Separately authorized local broker and external broker client modes; authenticated ACLs, bounded sessions/queues, no stale replay. Author protocol evidence and actual installed controller compatibility are separate. |
+| Boiler | Read-only allowlist of genuinely available Buderus/SmartTherm telemetry with per-field freshness, quality and missing state. Never control boiler. |
+| Local web | Russian responsive configuration/diagnostics; authorized access and confirmations for disruptive actions. |
+| Cloud | Opt-in only, dedicated bounded HTTPS worker on 60 s cadence; bounded offline queue, CA/hostname validation, no effect on sensing, local MQTT or heating. Device ingest and authorized history read are separate. |
+| Storage | Protected per-device credentials, no embedded secrets, fail closed. No irreversible provisioning without approval. |
+| Browser OTA | Local authenticated upload; signed compatible image, streamed bounds/hash, distinct safe inactive slot and verified-boot rollback. No automatic updates. |
+| Runtime | Measured flash, static RAM, minimum/free/largest internal heap, per-task stack margins, watchdog, concurrency and recovery under worst admitted simultaneous load. |
+| Acceptance | Host and target evidence, exact artifacts and SHA-256, separate physical acceptance. Never connect to heating until stale-data fail-safe is observed. |
 
-- Optional cloud telemetry (default disabled): read-only available controller MQTT telemetry and room temperature/humidity, HTTPS every 60 s, bounded offline buffering, historical storage/read-only analysis, authenticated UI toggle, verified TLS and protected credentials, measured RAM/flash budget. Local heating and MQTT must operate without internet or cloud. Implement after local MQTT and before final firmware qualification; see docs/CLOUD_TELEMETRY_ARCHITECTURE.md.
-
-## Engineering gates
-Use ESP-IDF, verify board pinout and dependency versions. Proposed I2C GPIO4/5 and address 0x44 require hardware verification. Host tests and target builds must pass; hardware and stale-temperature behavior must be verified before use with heating equipment. No live boiler testing until safe fallback is verified.
-
-Public CI must be standalone, use synthetic data, read-only token permissions, pinned third-party actions, and no private services or credentials. Audit before publishing artifacts.
+CI must be synthetic, least privilege and pinned. Do not copy real Wi-Fi/MQTT
+or account details into Git. No device action, cloud provisioning or paid
+resources without separate explicit approval.
