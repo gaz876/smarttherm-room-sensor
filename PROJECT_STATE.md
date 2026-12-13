@@ -1,5 +1,16 @@
 # SmartTherm Room Sensor — isolated MQTT/TCP compatibility
 
+**Final gate:** [controller audit and hardware plan](docs/FINAL_LAB_RU.md).
+MQTT is not admitted as a heating input. Network profiles are telemetry-only;
+the standalone hardware image is measurement-only. No automatic continuation.
+
+Current firmware checkpoint: [`2f3d305d`](https://github.com/gaz876/smarttherm-room-sensor/tree/2f3d305d2d5b242ce5a813dab90ceda676554537),
+[final C3 CI and offline artifact](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49106454692).
+The host source probes cover three upstream SmartTherm snapshots and the
+pinned ArduinoHA + PubSubClient stack. The original qualification below
+remains historical evidence for the preceding code checkpoint.
+
+
 Continuation from
 [261530f](https://github.com/gaz876/smarttherm-room-sensor/tree/261530f3cef9623b1aad554b185eea7a0bedc9f5)
 on `lab/compat-mqtt-20261213`. Earlier signed OTA/ADC2 proof stays intact.

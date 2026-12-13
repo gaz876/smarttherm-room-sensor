@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-13 — controller age audit and offline handover
+
+- Verified stale input in pinned upstream selectors with a synthetic clock.
+- Tested the exact ArduinoHA serializer/receiver; corrected lab-only P3
+  integer encoding. Removed dormant external MQTT heater command code.
+- Added bounded streaming discard for retained, own-device discovery.
+  No additional clients, command publication or retained store.
+
 ## 2026-12-13 — isolated SmartTherm MQTT/TCP compatibility
 
 - Added one-peer, explicitly commissioned TCP profile, bounded wire adapter,

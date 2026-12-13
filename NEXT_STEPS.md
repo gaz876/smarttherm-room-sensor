@@ -21,3 +21,5 @@
 
 [MQTT specification and OpenWrt plan](docs/MQTT_COMPAT_RU.md).
 [Previous program/OTA checkpoint](https://github.com/gaz876/smarttherm-room-sensor/tree/261530f3cef9623b1aad554b185eea7a0bedc9f5).
+
+[Итоговый допуск и аппаратная последовательность](docs/FINAL_LAB_RU.md).
