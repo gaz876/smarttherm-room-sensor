@@ -7,7 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
-#if defined(CONFIG_ROOM_WITH_AP_SETUP) || defined(CONFIG_ROOM_WITH_ADMIN_HTTPS) || defined(CONFIG_ROOM_WITH_EXTERNAL_MQTT) || defined(CONFIG_ROOM_WITH_CLOUD)
+#if defined(CONFIG_ROOM_WITH_AP_SETUP) || defined(CONFIG_ROOM_WITH_ADMIN_HTTPS) || defined(CONFIG_ROOM_WITH_EXTERNAL_MQTT) || defined(CONFIG_ROOM_WITH_CLOUD) || defined(CONFIG_ROOM_WITH_COMPAT_MQTT)
 #error "Commissioning image is physically local and must not enable network services"
 #endif
 #define ST_LEASE_US INT64_C(60000000)

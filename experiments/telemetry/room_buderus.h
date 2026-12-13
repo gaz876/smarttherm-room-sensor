@@ -5,7 +5,7 @@
 #include <stdint.h>
 enum { ROOM_FLOW, ROOM_RETURN, ROOM_MODULATION, ROOM_FLAME, ROOM_CH, ROOM_BOILER_COUNT };
 typedef struct { int32_t value; uint64_t seen_ms; bool available, known; } room_boiler_field;
-typedef struct { char id[33]; room_boiler_field f[ROOM_BOILER_COUNT]; uint64_t session, last_ms; bool bound; } room_buderus;
+typedef struct { char id[33]; room_boiler_field f[ROOM_BOILER_COUNT]; uint64_t session, last_ms; bool bound,shared,ot_known,ot_on; } room_buderus;
 /* Single owner. Bind only AFTER broker authentication and authorization of the
  * producing connection. Generations are nonzero and strictly increasing.
  * Pass complete MQTT frames and the broker's replay flag. Not a publisher. */

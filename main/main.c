@@ -16,6 +16,9 @@
 #include "room_ota.h"
 #ifdef CONFIG_ROOM_OTA_QEMU_FIXTURE
 void room_ota_qemu_fixture(void);
+#ifdef CONFIG_ROOM_COMPAT_QEMU_LOAD
+void room_compat_qemu_start(void);
+#endif
 #endif
 #endif
 _Static_assert(ROOM_I2C_PINS_VALID(CONFIG_ROOM_I2C_SDA, CONFIG_ROOM_I2C_SCL), "invalid I2C pin mapping");
@@ -195,7 +198,12 @@ void app_main(void) {
     esp_err_t nvs_status=nvs_flash_init();
     const room_settings_store store=room_nvs_store();
 #ifdef CONFIG_ROOM_OTA_QEMU_FIXTURE
-    if (nvs_status==ESP_OK) room_ota_qemu_fixture();
+    if (nvs_status==ESP_OK) {
+#ifdef CONFIG_ROOM_COMPAT_QEMU_LOAD
+        room_compat_qemu_start();
+#endif
+        room_ota_qemu_fixture();
+    }
 #endif
     if (nvs_status==ESP_OK) {
         settings_status=room_settings_load(&store,defaults,&settings);

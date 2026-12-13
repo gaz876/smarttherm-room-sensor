@@ -32,6 +32,12 @@ config ROOM_WITH_ADMIN_HTTPS
 config ROOM_WITH_EXTERNAL_MQTT
     bool "Include the commissioned external TLS MQTT client"
     default n
+config ROOM_WITH_COMPAT_MQTT
+    bool "Experimental isolated SmartTherm TCP MQTT listener (never on ordinary LAN)"
+    default n
+    help
+        Requires an owner-commissioned encrypted isolation record and exact STA
+        BSSID and IPv4. Production heating output stays disallowed.
 config ROOM_WITH_CLOUD
     bool "Include the independent opt-in HTTPS telemetry task"
     default n
@@ -43,9 +49,13 @@ config ROOM_OTA_QEMU_FIXTURE
     bool "Disposable QEMU-only signed OTA integration fixture (never flash hardware)"
     depends on ROOM_WITH_LOCAL_OTA && ROOM_WIFI_HMAC_KEY_ID = -1
     default n
+config ROOM_COMPAT_QEMU_LOAD
+    bool "Synthetic concurrent compatibility load (QEMU only)"
+    depends on ROOM_OTA_QEMU_FIXTURE && ROOM_WITH_COMPAT_MQTT && ROOM_WITH_CLOUD
+    default n
 config ROOM_WITH_USB_COMMISSION
     bool "One-time isolated USB commissioning image (no network)"
-    depends on !ROOM_WITH_AP_SETUP && !ROOM_WITH_ADMIN_HTTPS && !ROOM_WITH_EXTERNAL_MQTT && !ROOM_WITH_CLOUD
+    depends on !ROOM_WITH_AP_SETUP && !ROOM_WITH_ADMIN_HTTPS && !ROOM_WITH_EXTERNAL_MQTT && !ROOM_WITH_CLOUD && !ROOM_WITH_COMPAT_MQTT
     default n
     help
         Requires an existing locked owner-approved HMAC eFuse key.

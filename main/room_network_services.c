@@ -19,6 +19,17 @@
 #ifdef CONFIG_ROOM_WITH_EXTERNAL_MQTT
 #include "room_mqtt_client.h"
 #endif
+#ifdef CONFIG_ROOM_WITH_COMPAT_MQTT
+#include "room_compat_idf.h"
+static void prepare_compat(void) {
+    char record[192];
+    room_compat_policy p;
+    if (room_service_text(ROOM_SECRET_COMPAT_MQTT,record,sizeof record) &&
+        room_compat_parse(&p,record,strlen(record))) (void)room_compat_start(&p);
+    enroll_wipe(record,sizeof record);
+    enroll_wipe(&p,sizeof p);
+}
+#endif
 static atomic_bool link_live;
 static atomic_uint last_sync;
 static bool clock_active;
@@ -65,6 +76,9 @@ static void prepare_mqtt(void) {
 }
 #endif
 void room_network_services_prepare(void) {
+#ifdef CONFIG_ROOM_WITH_COMPAT_MQTT
+    prepare_compat();
+#endif
     if (!room_service_text(ROOM_SECRET_TIME_SERVER,clock_addr,sizeof clock_addr) || !private_v4(clock_addr))
         enroll_wipe(clock_addr,sizeof clock_addr);
 #ifdef CONFIG_ROOM_WITH_ADMIN_HTTPS
@@ -83,7 +97,13 @@ void room_network_services_prepare(void) {
 }
 void room_network_services_step(bool sta) {
     char name[IFNAMSIZ]={0};
+#ifdef CONFIG_ROOM_WITH_COMPAT_MQTT
+    uint8_t ip[4]={0},mac[6]={0};
+    const bool live=sta && room_wifi_idf_sta_binding(name,sizeof name,ip,mac);
+    room_compat_link(live?name:NULL,ip,mac);
+#else
     const bool live=sta && room_wifi_idf_sta_name(name,sizeof name);
+#endif
     const bool previous=atomic_exchange(&link_live,live);
     if (!live && previous) {
         atomic_store(&last_sync,0);
@@ -103,10 +123,19 @@ void room_network_services_step(bool sta) {
 #endif
 #ifdef CONFIG_ROOM_WITH_CLOUD
     room_cloud_idf_link(live,room_network_clock_ready());
-#ifdef CONFIG_ROOM_WITH_EXTERNAL_MQTT
+#if defined(CONFIG_ROOM_WITH_EXTERNAL_MQTT) || defined(CONFIG_ROOM_WITH_COMPAT_MQTT)
     int32_t values[ROOM_BOILER_COUNT]={0};
     const uint64_t now=(uint64_t)(esp_timer_get_time()/1000);
-    uint32_t mask=room_mqtt_client_boiler_snapshot(now,65000,values);
+    uint32_t mask=0;
+#ifdef CONFIG_ROOM_WITH_COMPAT_MQTT
+    if (room_compat_configured()) mask=room_compat_boiler(now,65000,values);
+#ifdef CONFIG_ROOM_WITH_EXTERNAL_MQTT
+    else
+#endif
+#endif
+#ifdef CONFIG_ROOM_WITH_EXTERNAL_MQTT
+    mask=room_mqtt_client_boiler_snapshot(now,65000,values);
+#endif
     if (!live) mask=0;
     (void)room_cloud_idf_boiler(mask,values,mask?now+120u:0);
 #endif

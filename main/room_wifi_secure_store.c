@@ -107,7 +107,7 @@ room_secure_status room_secure_identity_load(room_setup_identity *out) {
 
 static const char *const service_keys[ROOM_SERVICE_SECRET_COUNT]={
         "web_cert","web_key","web_ca","web_origin","cloud_url","cloud_token",
-        "mqtt_host","mqtt_ca","mqtt_user","mqtt_pass","mqtt_id","mqtt_role","controller_id","time_server"
+        "mqtt_host","mqtt_ca","mqtt_user","mqtt_pass","mqtt_id","mqtt_role","controller_id","time_server","compat_mqtt"
     };
 
 bool room_secure_service_read(room_service_secret id,void *out,size_t cap,size_t *written) {
@@ -140,7 +140,7 @@ bool room_secure_commission_write(unsigned id,const uint8_t *input,size_t n) {
         if (!ok) return false;
     } else {
         static const uint16_t limit[ROOM_SERVICE_SECRET_COUNT]=
-            {2048,2048,2048,261,127,64,127,3071,63,95,32,19,31,15};
+            {2048,2048,2048,261,127,64,127,3071,63,95,32,19,31,15,191};
         const bool binary=id==ROOM_SECRET_WEB_CERT || id==ROOM_SECRET_WEB_KEY || id==ROOM_SECRET_WEB_CA;
         if (n>limit[id] || (!binary && memchr(input,0,n))) return false;
     }

@@ -20,7 +20,7 @@
 #error "Enable MQTT_TRANSPORT_SSL for the external broker"
 #endif
 
-#define SUB_N (2u*ROOM_BOILER_COUNT)
+#define SUB_N (2u*ROOM_BOILER_COUNT+2u)
 #define PERIOD_MS 250u
 #define NETWORK_TIMEOUT_MS 1000u
 #define CONNECT_LIMIT_MS 25000u
@@ -258,12 +258,16 @@ bool room_mqtt_client_start(const room_mqtt_client_config *fixed,room_mqtt_clien
     if(!room_mqtt_expected_topic("aha",m.cfg.controller_id,ROOM_MQTT_INDOOR,m.command,sizeof m.command)) goto fail;
     int n=snprintf(m.generic,sizeof m.generic,"room/%s/measurements",m.cfg.client_id);
     if(n<=0 || (size_t)n>=sizeof m.generic) goto fail;
-    for(unsigned i=0;i<SUB_N;i++) {
+    for(unsigned i=0;i<SUB_N-2u;i++) {
         char *d=m.subscribe[i];
         n=snprintf(d,sizeof m.subscribe[i],"aha/%s/%s_%s/%s",m.cfg.controller_id,m.cfg.controller_id,
                    fields[i/2u],i%2u?"stat_t":"avty_t");
         if(n<=0 || (size_t)n>=sizeof m.subscribe[i]) goto fail;
     }
+    n=snprintf(m.subscribe[SUB_N-2u],sizeof m.subscribe[0],"aha/%s/avty_t",m.cfg.controller_id);
+    if(n<=0 || (size_t)n>=sizeof m.subscribe[0]) goto fail;
+    n=snprintf(m.subscribe[SUB_N-1u],sizeof m.subscribe[0],"aha/%s/%s_OT/stat_t",m.cfg.controller_id,m.cfg.controller_id);
+    if(n<=0 || (size_t)n>=sizeof m.subscribe[0]) goto fail;
     if(xTaskCreate(owner,"room_mqtt",4096,NULL,3,NULL)==pdPASS) return true;
 fail:
     memset(&m.cfg,0,sizeof m.cfg);

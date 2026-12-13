@@ -1,0 +1,4 @@
+# Synthetic only; layered after network-test defaults, no actual credentials.
+CONFIG_ROOM_WITH_COMPAT_MQTT=y
+CONFIG_ROOM_COMPAT_QEMU_LOAD=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y

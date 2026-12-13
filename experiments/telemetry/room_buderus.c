@@ -50,17 +50,42 @@ bool room_buderus_feed(room_buderus *b,uint64_t session,uint64_t now,
         !topic_len || topic_len>95) return false;
     b->last_ms=now;
     char expected[96];
+    const int global=snprintf(expected,sizeof expected,"aha/%s/avty_t",b->id);
+    if (global>0 && (size_t)global<sizeof expected && eq(topic,topic_len,expected)) {
+        if (eq(payload,len,"offline")) {
+            memset(b->f,0,sizeof b->f);
+            b->shared=true;b->ot_known=false;b->ot_on=false;
+            return true;
+        }
+        if (!replay && eq(payload,len,"online")) {
+            b->shared=true;
+            for (unsigned i=0;i<ROOM_BOILER_COUNT;i++) b->f[i].available=true;
+            return true;
+        }
+        return false;
+    }
+    const int ot=snprintf(expected,sizeof expected,"aha/%s/%s_OT/stat_t",b->id,b->id);
+    if (ot>0 && (size_t)ot<sizeof expected && eq(topic,topic_len,expected)) {
+        if (eq(payload,len,"OFF")) {
+            for (unsigned i=0;i<ROOM_BOILER_COUNT;i++) b->f[i].known=false;
+            b->ot_known=true;b->ot_on=false;
+            return true;
+        }
+        if (!replay && eq(payload,len,"ON")) { b->ot_known=true;b->ot_on=true;return true; }
+        return false;
+    }
     for (unsigned i=0;i<ROOM_BOILER_COUNT;i++) {
         room_boiler_field *f=&b->f[i];
         int n=snprintf(expected,sizeof expected,"aha/%s/%s_%s/avty_t",b->id,b->id,field[i]);
         if (n>0 && (size_t)n<sizeof expected && eq(topic,topic_len,expected)) {
+            if (b->shared) return false; /* shared availability is authoritative */
             if (eq(payload,len,"offline")) { *f=(room_boiler_field){0}; return true; }
             if (!replay && eq(payload,len,"online")) { f->available=true; return true; }
             return false;
         }
         n=snprintf(expected,sizeof expected,"aha/%s/%s_%s/stat_t",b->id,b->id,field[i]);
         if (n<=0 || (size_t)n>=sizeof expected || !eq(topic,topic_len,expected)) continue;
-        if (replay || !f->available) return false;
+        if (replay || !f->available || (b->ot_known&&!b->ot_on)) return false;
         int32_t v=0;
         bool valid;
         if (i>=ROOM_FLAME) {
@@ -82,7 +107,7 @@ uint32_t room_buderus_read(const room_buderus *b,uint64_t now,uint64_t age,int32
     uint32_t mask=0;
     for (unsigned i=0;i<ROOM_BOILER_COUNT;i++) {
         out[i]=0;
-        if (!b || !b->bound || now<b->last_ms || !b->f[i].known || !b->f[i].available ||
+        if (!b || !b->bound || now<b->last_ms || (b->ot_known&&!b->ot_on) || !b->f[i].known || !b->f[i].available ||
             now<b->f[i].seen_ms || now-b->f[i].seen_ms>=age) continue;
         out[i]=b->f[i].value;
         mask|=UINT32_C(1)<<i;

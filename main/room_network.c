@@ -7,7 +7,7 @@
 #ifdef CONFIG_ROOM_WITH_AP_SETUP
 #include "room_http_idf_peer.h"
 #endif
-#if defined(CONFIG_ROOM_WITH_ADMIN_HTTPS) || defined(CONFIG_ROOM_WITH_EXTERNAL_MQTT) || defined(CONFIG_ROOM_WITH_CLOUD)
+#if defined(CONFIG_ROOM_WITH_ADMIN_HTTPS) || defined(CONFIG_ROOM_WITH_EXTERNAL_MQTT) || defined(CONFIG_ROOM_WITH_CLOUD) || defined(CONFIG_ROOM_WITH_COMPAT_MQTT)
 #define ROOM_NETWORK_SERVICES 1
 #include "room_network_services.h"
 #endif

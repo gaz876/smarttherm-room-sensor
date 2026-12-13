@@ -37,4 +37,5 @@ bool room_wifi_idf_step(bool *manual_request);
 /* Owner-only, copied implementation name after live link/IP verification;
  * no esp_netif pointer is shared across tasks or retained by services. */
 bool room_wifi_idf_sta_name(char *name, size_t capacity);
+bool room_wifi_idf_sta_binding(char *name,size_t capacity,uint8_t ipv4[4],uint8_t bssid[6]);
 #endif

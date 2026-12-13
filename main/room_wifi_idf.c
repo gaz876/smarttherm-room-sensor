@@ -258,3 +258,15 @@ bool room_wifi_idf_sta_name(char *name,size_t capacity) {
     memcpy(name,i.ifr_name,IFNAMSIZ);
     return true;
 }
+
+
+bool room_wifi_idf_sta_binding(char *name,size_t capacity,uint8_t ipv4[4],uint8_t bssid[6]) {
+    if (!ipv4 || !bssid || !room_wifi_idf_sta_name(name,capacity)) return false;
+    wifi_ap_record_t access={0};
+    esp_netif_ip_info_t info={0};
+    if (esp_wifi_sta_get_ap_info(&access)!=ESP_OK ||
+        esp_netif_get_ip_info(w.netif,&info)!=ESP_OK || !info.ip.addr) return false;
+    memcpy(ipv4,&info.ip.addr,4); /* network-order bytes */
+    memcpy(bssid,access.bssid,6);
+    return true;
+}

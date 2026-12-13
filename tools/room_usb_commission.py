@@ -16,9 +16,9 @@ import tty
 
 FIELDS=(
     "web_cert","web_key","web_ca","web_origin","cloud_url","cloud_token","mqtt_host","mqtt_ca",
-    "mqtt_user","mqtt_pass","mqtt_id","mqtt_role","controller_id","time_server",
+    "mqtt_user","mqtt_pass","mqtt_id","mqtt_role","controller_id","time_server","compat_mqtt",
 )
-NMAX=(2048,2048,2048,261,127,64,127,3071,63,95,32,19,31,15)
+NMAX=(2048,2048,2048,261,127,64,127,3071,63,95,32,19,31,15,191)
 def frame(name,blob):
     if name not in FIELDS and name!="setup_identity": raise ValueError("name")
     i=255 if name=="setup_identity" else FIELDS.index(name)
