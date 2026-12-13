@@ -1,0 +1,55 @@
+name: ESP32-C3 defensive broker TLS port compile
+on:
+  push:
+    branches: ['lab/network-integration-20261213']
+    paths: ['.github/workflows/local-broker-tls-port-lab.yml']
+permissions: {contents: read}
+jobs:
+  qualify:
+    if: github.repository == 'gaz876/smarttherm-room-sensor' && github.ref == 'refs/heads/lab/network-integration-20261213'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Apply exact defensive patches and compile the two changed native SDK objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          port_sha=75c1fd4c81e6087755895bb5864a474e3efcae8f
+          mosq_sha=4a757270c88123d2ea24614e6aea49ed993cca84
+          root="$RUNNER_TEMP/rr-native"
+          mkdir -p "$root/src/components/mosquitto/mosquitto" "$root/src/main"
+          fetch_at() {
+            git init -q "$1"
+            git -C "$1" -c credential.helper= fetch -q --depth=1 --no-tags "$2" "$3"
+            test "$(git -C "$1" rev-parse FETCH_HEAD)" = "$3"
+          }
+          fetch_at "$root/port" https://github.com/espressif/esp-protocols.git "$port_sha"
+          fetch_at "$root/mosq" https://github.com/eclipse-mosquitto/mosquitto.git "$mosq_sha"
+          git -C "$root/port" archive "$port_sha" components/mosquitto components/sock_utils | tar -xf - -C "$root/src"
+          git -C "$root/mosq" archive "$mosq_sha" config.h src lib include deps LICENSE.txt NOTICE.md edl-v10 epl-v20 | tar -xf - -C "$root/src/components/mosquitto/mosquitto"
+          for name in tls-fail-closed-candidate tls-session-ownership-candidate; do
+            git -C "$root/src" apply --check "$GITHUB_WORKSPACE/experiments/mqtt-port/$name.patch"
+            git -C "$root/src" apply "$GITHUB_WORKSPACE/experiments/mqtt-port/$name.patch"
+          done
+          python3 experiments/mqtt-port/tests/test_tls_admission.py "$root/src"
+          # This app contains no broker call, network, CA, or listener.
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.16)' 'include($ENV{IDF_PATH}/tools/cmake/project.cmake)' 'project(room_broker_tls_objects)' > "$root/src/CMakeLists.txt"
+          printf '%s\n' 'idf_component_register(SRCS "main.c" REQUIRES mosquitto)' > "$root/src/main/CMakeLists.txt"
+          printf '%s\n' 'void app_main(void) {}' > "$root/src/main/main.c"
+          image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
+          docker pull --platform linux/amd64 "$image"
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 4g             --mount "type=bind,source=$root/src,target=/input,readonly"             -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2             "$image" bash -euo pipefail -c '
+              test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
+              test "$(riscv32-esp-elf-gcc -dumpfullversion)" = 15.2.0
+              mkdir /tmp/st
+              cp -R --no-preserve=ownership /input/. /tmp/st/
+              cd /tmp/st
+              idf.py set-target esp32c3
+              ninja -C build -j2 esp-idf/mosquitto/CMakeFiles/__idf_mosquitto.dir/port/broker.c.obj esp-idf/mosquitto/CMakeFiles/__idf_mosquitto.dir/port/net__esp_tls.c.obj
+              echo ROOM_NATIVE_BROKER_TLS_OBJECTS_PASS
+            '
