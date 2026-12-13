@@ -127,6 +127,50 @@ static bool filter_valid(span s) {
 static bool topic_valid(span s) {
     return s.n && utf8(s) && !memchr(s.p,'#',s.n) && !memchr(s.p,'+',s.n);
 }
+static bool discovery_topic(span name,const char *id) {
+    static const char *const components[]={
+        "binary_sensor","climate","number","sensor","switch","text",
+    };
+    static const char prefix[]="homeassistant/",suffix[]="/config";
+    const size_t id_n=strlen(id), tail=sizeof suffix-1;
+    if (!topic_valid(name) || name.n<sizeof prefix-1 ||
+        memcmp(name.p,prefix,sizeof prefix-1)) return false;
+    name.p+=sizeof prefix-1;name.n-=sizeof prefix-1;
+    const uint8_t *slash=memchr(name.p,'/',name.n);
+    if (!slash) return false;
+    span entity={name.p,(size_t)(slash-name.p)};
+    bool known=false;
+    for (size_t i=0;i<sizeof components/sizeof components[0];++i)
+        if (is(entity,components[i])) {known=true;break;}
+    if (!known) return false;
+    name.n-=entity.n+1;name.p=slash+1;
+    if (name.n<2*id_n+2+1+tail ||
+        memcmp(name.p,id,id_n) || name.p[id_n]!='/' ||
+        memcmp(name.p+id_n+1,id,id_n) || name.p[2*id_n+1]!='_' ||
+        memcmp(name.p+name.n-tail,suffix,tail)) return false;
+    for (size_t i=2*id_n+2;i<name.n-tail;++i)
+        if (!idchar(name.p[i])) return false;
+    return true;
+}
+smart_mqtt_framing smart_mqtt_discard_prefix(const smart_mqtt *state,
+    const smart_mqtt_cfg *cfg,const uint8_t *bytes,size_t n,size_t *total) {
+    if (!total) return SMART_MQTT_FRAME_INVALID;
+    *total=0;
+    /* 2049..8192 always use exactly two Remaining Length bytes. */
+    if (!state || !state->connected || !smart_mqtt_config_valid(cfg) ||
+        !bytes || n<3 || bytes[0]!=0x31 || !(bytes[1]&0x80) ||
+        !bytes[2] || (bytes[2]&0x80)) return SMART_MQTT_FRAME_INVALID;
+    const size_t whole=3u+(bytes[1]&127u)+128u*bytes[2];
+    if (whole<=SMART_MQTT_PACKET_CAP || whole>SMART_MQTT_DISCOVERY_CAP)
+        return SMART_MQTT_FRAME_INVALID;
+    if (n<5) return SMART_MQTT_FRAME_INCOMPLETE;
+    const size_t len=256u*bytes[3]+bytes[4];
+    if (!len || len>112 || len>=whole-5u) return SMART_MQTT_FRAME_INVALID;
+    if (n<5u+len) return SMART_MQTT_FRAME_INCOMPLETE;
+    if (!discovery_topic((span){bytes+5,len},cfg->id)) return SMART_MQTT_FRAME_INVALID;
+    *total=whole;
+    return SMART_MQTT_FRAME_COMPLETE;
+}
 static size_t varint(uint8_t *p,size_t n) {
     size_t i=0;
     do {

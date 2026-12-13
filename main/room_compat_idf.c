@@ -101,14 +101,36 @@ static void serve(int fd,unsigned epoch,uint64_t generation) {
     const smart_mqtt_cfg cfg={.id=c.policy.controller,.username=c.policy.username,.password=c.policy.password};
     peer_state peer={.generation=generation,.epoch=epoch};
     uint64_t started=now_ms(),last=started,first=started;
-    size_t n=0;
+    size_t n=0,skip=0;
     while (active(epoch)) {
         const uint64_t now=now_ms();
         const uint64_t life=session.connected ? ((uint64_t)session.keepalive_seconds*1500u) : 4000u;
-        if (now<last || now-last>=life || (n && (now<first || now-first>=3000u))) break;
+        if (now<last || now-last>=life || ((n || skip) && (now<first || now-first>=3000u))) break;
+        if (skip) {
+            /* Never read past the declared body; the next MQTT frame stays
+             * in the socket even when TCP splits or coalesces writes. */
+            size_t want=skip<sizeof buf?skip:sizeof buf;
+            int k=recv(fd,buf,want,0);
+            if (k>0) {
+                skip-=(size_t)k;
+                if (!skip) last=now;
+            } else if (k==0 || (errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)) break;
+            pause_ms(SLICE_MS);
+            continue;
+        }
         size_t used=0;
         smart_mqtt_framing st=smart_mqtt_frame_size(buf,n,&used);
-        if (st==SMART_MQTT_FRAME_INVALID) break;
+        if (st==SMART_MQTT_FRAME_INVALID) {
+            st=smart_mqtt_discard_prefix(&session,&cfg,buf,n,&used);
+            if (st==SMART_MQTT_FRAME_INVALID) break;
+            if (st==SMART_MQTT_FRAME_COMPLETE) {
+                /* No payload can enter policy, telemetry, replies or logs. */
+                skip=used-n; /* used > buffer capacity >= n */
+                n=0;
+                pause_ms(SLICE_MS);
+                continue;
+            }
+        }
         if (st==SMART_MQTT_FRAME_COMPLETE) {
             size_t reply_n=0;
             const bool before=session.connected;

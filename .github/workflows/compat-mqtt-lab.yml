@@ -25,7 +25,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           image=docker.io/espressif/idf@sha256:e5b767c64fdfdf427aa14cc7aaa15d24caf2f22c78241c5a3ed18150cfa7f05c
           mq=1a1e5788a5cf57a0f44a3c6c061407f6c9be1026
-          mkdir -p "$RUNNER_TEMP/netin/components/mqtt" "$RUNNER_TEMP/espmqtt"
+          mkdir -p "$RUNNER_TEMP/netin/components/mqtt" "$RUNNER_TEMP/espmqtt" "$RUNNER_TEMP/qemu-kit"
+          chmod 0733 "$RUNNER_TEMP/qemu-kit"
           git archive "$GITHUB_SHA" CMakeLists.txt main src experiments/telemetry sdkconfig.defaults sdkconfig.network-test.defaults sdkconfig.compat-test.defaults tests/fixtures/compat_tls_identity.sh | tar -xf - -C "$RUNNER_TEMP/netin"
           git -C "$RUNNER_TEMP/espmqtt" init -q
           git -C "$RUNNER_TEMP/espmqtt" -c credential.helper= fetch -q --no-tags --depth=1 https://github.com/espressif/esp-mqtt.git "$mq"
@@ -36,7 +37,7 @@ jobs:
           printf '%s\n' '547f03e04701a92cbb699f7f7d015adc1f5b5ef93cbb94c0dd9b7107e2d84e77  qemu.tar.xz' > "$RUNNER_TEMP/netin/QEMU_SHA256"
           (cd "$RUNNER_TEMP/netin" && sha256sum -c QEMU_SHA256)
           docker pull --platform linux/amd64 "$image"
-          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g             --mount "type=bind,source=$RUNNER_TEMP/netin,target=/input,readonly"             -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2             "$image" bash -euo pipefail -c '
+          docker run --rm --platform linux/amd64 --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g             --mount "type=bind,source=$RUNNER_TEMP/netin,target=/input,readonly" --mount "type=bind,source=$RUNNER_TEMP/qemu-kit,target=/kit" -e GITHUB_SHA             -e IDF_COMPONENT_MANAGER=0 -e IDF_CCACHE_ENABLE=0 -e CMAKE_BUILD_PARALLEL_LEVEL=2             "$image" bash -euo pipefail -c '
               umask 077
               test "$(git -C "$IDF_PATH" rev-parse HEAD)" = 051e4c4eb20346e043cdd47bc388fde75ff8af63
               test "$(riscv32-esp-elf-gcc -dumpfullversion)" = 15.2.0
@@ -54,7 +55,7 @@ jobs:
               grep -Fx "CONFIG_MQTT_EVENT_QUEUE_SIZE=2" sdkconfig
               ! grep -Eq "^CONFIG_(SECURE_BOOT|SECURE_FLASH_ENC_ENABLED|BOOTLOADER_APP_ANTI_ROLLBACK)=y" sdkconfig
               idf.py build
-              idf.py size
+              idf.py size | tee /tmp/size.txt
               idf.py size-components
               riscv32-esp-elf-nm build/room_sensor.elf > /tmp/linked
               for sym in room_http_backend_prepare_owner room_web_configure room_mqtt_client_start room_compat_start room_cloud_idf_start room_ota_upload room_ota_select_boot room_ota_confirm_trial; do
@@ -74,6 +75,7 @@ jobs:
               assert 0<=k and k+len(data)<=len(img)
               img[k:k+len(data)]=data
           pathlib.Path("qemu-flash.bin").write_bytes(img)
+          pathlib.Path("qemu-flash-pristine.bin").write_bytes(img)
           # Virtual fixture only. ADC calibration version set solely to avoid
           # a wait on the unmodelled ADC2 self-calibration interrupt in QEMU.
           ef=bytearray(1024)
@@ -105,5 +107,30 @@ jobs:
               ! grep -Ei "Guru Meditation|assert failed|Stack canary|stack overflow|ROOM_OTA_QEMU_FAIL|ST_COMPAT_LOAD_FAIL|ROOM_QEMU_TLS_FAIL" /tmp/qemu.log
               ! grep -F -e "synthetic-username" -e "synthetic-pass-41" /tmp/qemu.log
               echo ST_COMPAT_LOG_CREDENTIAL_CHECK_PASS
+              # Only the offline, intentionally public synthetic identities are
+              # embedded. Never export private PEMs, build trees or real eFuse data.
+              umask 022
+              cp qemu-flash-pristine.bin /kit/QEMU-ONLY-flash.bin
+              cp qemu-virtual-efuse.bin /kit/QEMU-ONLY-virtual-efuse.bin
+              cp /tmp/qemu.log /kit/QEMU-RESULT.txt
+              cp /tmp/size.txt /kit/IDF-SIZE.txt
+              printf "%s\n" "$GITHUB_SHA" > /kit/SOURCE_COMMIT
+              stat -c "%s" build/room_sensor.bin > /kit/APP_SIZE_BYTES
               echo ST_COMPAT_TARGET_AND_OTA_PASS
             '
+          chmod 0700 "$RUNNER_TEMP/qemu-kit"
+          cd "$RUNNER_TEMP/qemu-kit"
+          test "$(cat SOURCE_COMMIT)" = "$GITHUB_SHA"
+          test "$(stat -c %s QEMU-ONLY-flash.bin)" = 4194304
+          test "$(stat -c %s QEMU-ONLY-virtual-efuse.bin)" = 1024
+          cmp -n 1 <(printf '\351') <(dd if=QEMU-ONLY-flash.bin bs=4096 skip=288 status=none)
+          test "$(cat APP_SIZE_BYTES)" -lt 1441792
+          printf '%s\n' 'QEMU ONLY. DO NOT FLASH A DEVICE. Virtual eFuse and disposable public test identities.' > README-NOT-FOR-HARDWARE.txt
+          sha256sum QEMU-ONLY-flash.bin QEMU-ONLY-virtual-efuse.bin QEMU-RESULT.txt IDF-SIZE.txt APP_SIZE_BYTES SOURCE_COMMIT README-NOT-FOR-HARDWARE.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smarttherm-c3-qemu-only-final
+          path: ${{ runner.temp }}/qemu-kit/
+          if-no-files-found: error
+          retention-days: 7

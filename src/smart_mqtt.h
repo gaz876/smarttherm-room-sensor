@@ -13,6 +13,7 @@
 
 enum {
     SMART_MQTT_PACKET_CAP = 2048,
+    SMART_MQTT_DISCOVERY_CAP = 8192,
     SMART_MQTT_REPLY_CAP = 516,
     SMART_MQTT_ID_CAP = 32,
     SMART_MQTT_USERNAME_CAP = 64,
@@ -51,6 +52,12 @@ bool smart_mqtt_config_valid(const smart_mqtt_cfg *cfg);
  * zero before the length header is known, otherwise the first frame's size. */
 smart_mqtt_framing smart_mqtt_frame_size(const uint8_t *bytes, size_t n,
                                         size_t *total);
+/* Only for frames rejected by frame_size(). After authentication, recognize
+ * a large retained ArduinoHA discovery PUBLISH so the socket can discard it
+ * by length without storing or dispatching its payload. COMPLETE here means
+ * the prefix is validated, not that the whole packet is buffered. */
+smart_mqtt_framing smart_mqtt_discard_prefix(const smart_mqtt *state,
+    const smart_mqtt_cfg *cfg,const uint8_t *bytes,size_t n,size_t *total);
 /* Processes exactly one complete frame. reply[SMART_MQTT_REPLY_CAP] may not
  * alias bytes. Keep cfg unchanged during the authenticated socket lifetime.
  * Initialize state to zero for every new socket, and close after
