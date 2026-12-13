@@ -1,3 +1,4 @@
+#include "room_memory_probe.h"
 #include "room_mqtt_owner.h"
 #include "room_sensor_service.h"
 #include "room_i2c_retry.h"

@@ -19,6 +19,7 @@ jobs:
           set -euo pipefail
           cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -Isrc src/room_cloud_queue.c tests/test_room_cloud_queue.c -lm -o "$RUNNER_TEMP/rr-queue"
           "$RUNNER_TEMP/rr-queue"
+      # The measurement task reports SDK heap and stack-watermark diagnostics.
       - name: Compile the measured standalone profile with no SDK network
         shell: bash
         run: |
