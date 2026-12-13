@@ -7,7 +7,11 @@ the standalone hardware image is measurement-only. No automatic continuation.
 Current firmware checkpoint: [`2f3d305d`](https://github.com/gaz876/smarttherm-room-sensor/tree/2f3d305d2d5b242ce5a813dab90ceda676554537),
 [final C3 CI and offline artifact](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49106454692).
 The host source probes cover three upstream SmartTherm snapshots and the
-pinned ArduinoHA + PubSubClient stack. The original qualification below
+pinned ArduinoHA + PubSubClient stack. Final C3 CI: PASS, signed app
+1,183,744 B, OTA spare 258,048 B (17.9%), linked DRAM 142,478 B (44.34%),
+QEMU minimum internal free 122,080 B observed (load marker 123,860 B),
+measurement stack minimum 2,488 B. Artifact verified by SHA-256; QEMU only.
+The original qualification below
 remains historical evidence for the preceding code checkpoint.
 
 
