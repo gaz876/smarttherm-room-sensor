@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-13 — isolated SmartTherm MQTT/TCP compatibility
+
+- Added one-peer, explicitly commissioned TCP profile, bounded wire adapter,
+  actual STA-only bind and isolated deployment checklist.
+- Corrected ArduinoHA shared availability/OT observations in the retained
+  TLS client path without enabling plaintext fallback.
+- Kept heating publication impossible in the supported runtime; verified
+  source-derived fresh sample round trip only in synthetic fixtures.
+- Added native simultaneous-load profile and size build; signed OTA
+  geometry and safety checks are unchanged.
+
 ## 2026-12-13 — opt-in network and native OTA qualification
 
 - Confirmed the QEMU ADC2 pre-main block and added an emulator-only fixture.

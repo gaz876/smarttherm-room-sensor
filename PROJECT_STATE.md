@@ -1,94 +1,83 @@
-# SmartTherm Room Sensor — network integration checkpoint
+# SmartTherm Room Sensor — isolated MQTT/TCP compatibility
 
-Base [measurement handover 5e3f66d](https://github.com/gaz876/smarttherm-room-sensor/tree/5e3f66d5f7146ab81b9c0d0ea8372d98318f8f33).
-Work stayed on `lab/network-integration-20261213`. No changes to the existing
-measurement bundle, default branch, router/controller, heating logic, actual
-flash, eFuse, account data or Cloudflare. No release or test private keys
-published. Workflows run only on relevant pushes to this lab branch, no cron.
+Continuation from
+[261530f](https://github.com/gaz876/smarttherm-room-sensor/tree/261530f3cef9623b1aad554b185eea7a0bedc9f5)
+on `lab/compat-mqtt-20261213`. Earlier signed OTA/ADC2 proof stays intact.
+This is a commissioned laboratory profile, not a deployment to heating.
+The controller, its firmware, cloud and real Routerich/OpenWrt were untouched.
+No credentials, personal data or production configuration were imported.
 
-## Implemented and tested by component
+## Implemented and bounded
 
-- Protected Security 2 AP/STA startup uses the existing owner and actual
-  SDK/AP driver. Reuses valid STA even if provisioning identity is absent;
-  cannot silently open AP after lost WAN. On host, 22 owner preparation
-  scenarios and the five existing startup modes were exercised due to the
-  startup change. Added explicit offline AP commissioning client with
-  two-phase proof contract and no automatic save retry; fake-client suite PASS.
-- Protected HMAC-NVS service records and local USB-only first commissioning.
-  Input framing/limits/receipt passed host tests. Encrypted store writes
-  only vacant records after physical lease and checks bytes back. Hardware
-  HMAC key, USB setup and trust first need owner authorization.
-- Russian active mTLS panel with interface binding, real Origin checks,
-  fail-closed auth, bounded diagnostics/settings and separate cloud and OTA
-  controls. Strict host policy PASS. Full browser/certificate interoperability
-  and live STA/RF not accepted solely from target compilation.
-- ESP-MQTT v1.1.0 external TLS client: exact 10 authorized topic filters,
-  clean session, replay freshness and default no boiler commands. Actual
-  module host tested using pinned SDK types and synthetic callbacks: wrong
-  SUBACK, retired or partial input and unauthorized output refusal. Broker
-  endpoint, ACL, controller revision and safe fallback remain separate.
-- HTTPS uploader is real bounded DNS/TLS code using fixed configured host
-  and certificate/expiry validation. Independent opt-in, 60-record RAM
-  spool, one in-flight request, identical retries, strict 204 ACK. Mock
-  integration PASS (DNS, TLS name/partial write, rejection, expiry). No
-  actual Cloudflare data plane or production state was checked.
-- OTA uses signed native image validation, inactive-slot write plus readback
-  SHA, separate receipt-bound boot selection, healthy state plus explicit
-  acceptance, deterministic bootloader rollback. App/partition geometry is
-  opt-in only. Synthetic signed test images are not delivered for flashing.
-- Native local MQTT: exact legacy patched broker still bound to loopback.
-  Pinned port originally could continue on plaintext if allocation for
-  requested TLS failed, accepted a TLS handshake on a blocking connection,
-  and had failure-path ownership holes. Two defensive patch candidates
-  guard TLS configuration and fd cleanup; apply/host tests PASS. These
-  do not constitute a running local LAN broker. The public controller
-  uses plain WiFiClient; a TLS-only local LAN broker cannot be connected
-  to that controller without an explicit decision about the interface.
-  See [program boundaries and deployment gates](docs/NETWORK_INTEGRATION_RU.md).
+- Optional MQTT 3.1.1 TCP compatibility listener; default off, protected
+  explicit isolated record, exact live STA BSSID/local IPv4/interface and
+  permitted remote controller IPv4. No default, wildcard or IPv6 listener.
+  Single MQTT client, bounded frame and fixed output, no queued writes,
+  no persistent session/retained/discovery store. Scope/close timers and
+  cache generation keep old data unavailable after link loss or restart.
+- Uses source-derived clean CONNECT with authenticated user/password and
+  exact shared availability Will. Only explicitly allowed telemetry is
+  projected; a command-looking publish, cross-controller topic or wildcard
+  cannot produce an action. External ESP-MQTT remains TLS-only, gains exact
+  shared availability/OT filters; replay policy stays stricter for that path.
+- Actual public PID code lacks a verified age cutoff for the last accepted
+  MQTT temperature. Runtime isolated adapter never publishes any heating
+  command. Synthetic fresh sample encoding/subscription is demonstrated
+  only in tests; dead/old samples or stale sessions are denied. Requires
+  validation of the installed controller's fallback for live heating.
+- [Source contract, bounds and Routerich/OpenWrt isolation plan](docs/MQTT_COMPAT_RU.md).
+  The public controller can log its own plaintext broker password on serial;
+  no real serial log requested. Packet contract reconstructed from author
+  sources pins; actual controller version and discovery size not inferred.
 
-## QEMU and exact target evidence
+## Tests and footprint
 
-[Cause and independent QEMU trace](docs/QEMU_ADC2_RU.md). Earlier unchanged
-binary was unblocked with a single QEMU-only eFuse calibration flag; ADC2
-is not modeled by the emulator. It then reached the measurement loop,
-where missing external I²C was correctly rejected.
+Host tests: strict bounded authenticated MQTT framing, retain/Will, negative
+ACL, packet limits, SUBACK and disconnect; per-field/shared availability and
+OT loss; source-derived temperature freshness; actual C3 socket adapter
+compiled with typed socket/FreeRTOS doubles (partial reads, exact bind and
+IPv4, no bind fallback, credential refusal, timeout/revocation, no test
+password in logs). No real listener in the host adapter test.
 
-- [Initial SDK network compile](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49099668708):
-  failed because early CMake requirement lookup missed the pinned MQTT
-  directory. Fixed explicit component-relative lookup.
-- [Network SDK and QEMU boot](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49099909537):
-  PASS at 29f3e8cc044fbd1a3382ec0c6fb3f94637976c0e. Real target linked AP,
-  mTLS, cloud, MQTT and OTA. Binary 0x141000 (1,314,816 B), 0x1f000
-  (126,976 B, around 9%) free per 0x160000 app slot; static DRAM 143948 B.
-  Headless QEMU boot with features compiled but no credentials:
-  free heap 235564 B, min 235136 B, largest 114688 B, measurement
-  stack margin 2644 B. No active Wi-Fi/TLS/MQTT resource claim.
-- [Initial signed OTA integration](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49100221401):
-  compiled and demonstrably refused the damaged signature in native
-  esp_ota_end; test hit a main-task stack overflow before second upload.
-  The corrective profile uses its own 16 KiB stack and the HTTPS OTA
-  configuration reserves a separate adequately sized server task.
-- [Native signed OTA over three QEMU boots](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49100547830):
-  PASS at df0827cdde0a9d5c51659eb13a552711291c793b. A deliberately damaged
-  signature was refused by ESP-IDF, an exact intact signed image imported
-  into the inactive slot, a wrong boot receipt refused, the correct receipt
-  selected trial boot, and no valid SHT40 data refused confirmation.
-  Explicit rollback returned to the previous valid OTA slot. Same layout
-  and static sizes; low-water heap 211176 B and measurement stack margin
-  2496 B observed in this no-network fixture. OTA worker margin was 12140 B
-  at the printed checkpoints in the 16384 B task. These measurements do not
-  certify the HTTP task with real concurrent TLS, Wi-Fi or MQTT.
-- [USB commissioning](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49100446352):
-  host frame and focused C3 SDK objects PASS at
-  31f8c6a35c80675b4efee1dd0ba333d346d33b8c. No USB, actual eFuse, flash,
-  key enrollment or encrypted runtime writes were performed.
-- [Native broker TLS port objects](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49100622533):
-  two clean patch applications, TLS admission host checks and both actual
-  C3 port objects PASS at 5b2500800000ca5dfe07aa3abee47d22ddee8258. The
-  additional isolated host ownership harness exercises failure cleanup,
-  nonblocking order, pre-auth limits and no plaintext fallback without
-  opening sockets. No authenticated LAN broker task or real handshake was run.
+- [First target and native synthetic service-load CI](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49101689934)
+  PASS for e2fc82eaa1e9fd7e99ea70bc456e6821b8b4ed3d. Stock and
+  compatibility MQTT linked under the opt-in lab profile. The exact
+  signed binary shrank from 1,314,816 B to 1,183,744 B with the size
+  profile (unchanged 0x160000 per slot): 258,048 B free (~18%, before
+  extra generated TLS fixture certificates). Static DRAM 142,614 B.
+  QEMU finished native OTA tamper rejection/rollback and 128 synthetic
+  MQTT, measurement, web and cloud policy/spool cycles. No live socket
+  TLS exercise in this first run. First workload free heap low-water
+  207,872 B; largest 114,688 B. Synthetic login/password did not appear
+  in device output.
+- Added real private IPv4 loopback mTLS workload while OTA verification
+  and policy/core work are active. First attempt
+  [49102110091](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49102110091)
+  stopped at a guard using a nonexistent IDF 6.1 Kconfig symbol. Corrected
+  to the pinned mbedTLS native server capability. No old profile was
+  rebuilt merely to repeat a success.
+- [Final concurrent QEMU CI 49102306315](https://github.com/gaz876/smarttherm-room-sensor/actions/runs/49102306315)
+  PASS for f36eabdfa08612c486a729f7646730ba9d9f2109. Actual C3 SDK mTLS
+  exchanges stayed on 127.0.0.1, with NIC disabled and disposable
+  certificates. Client without certificate refused; two fake HTTP
+  status/telemetry routes returned 200/204. The successful exchange
+  observed native signed OTA active (`overlap=1`); the 128 MQTT/telemetry/
+  admin-policy cycles, running measurement task and staged OTA/rollback
+  completed. Corrupt image refused, valid image selected, unhealthy trial
+  not confirmed and reverted. Source-derived wire receipt sent only
+  synthetic valid temperature; session reset and stale masks checked.
+  The credential-needle check passed again. Target built the real socket
+  adapter; the host SDK/socket doubles tested its bind and traffic lifecycle.
+- Final signed binary still 1,183,744 B, 258,048 B free (~18%), static DRAM
+  142,614 B. Lowest observed internal heap in QEMU 123,956 B. During the
+  logged overlap a largest block of 98,304 B was observed; minimum measured
+  room measurement stack reserve across the target logs 2,488 B. No
+  repartitioning, TLS weakening or signing-policy change for the size
+  profile. Resource results belong to the synthetic system, not real RF/TLS
+  loads. Actual ArduinoHA peer, firewall acceptance, physical SHT40 data,
+  live mTLS web assets/Cloudflare and installation acceptance are unverified.
 
-The next owner decision is how to reconcile SmartTherm plaintext MQTT with
-the secure local broker requirement, without bypassing admission or changing
-the controller. See [specific remaining gates](NEXT_STEPS.md).
+No automatic monitoring, no real firmware artifact or credentials published.
+A separate board/blank media, professionally verified isolation, exact
+matching peer, secure commissioning and leave-heating-alone first check
+require explicit permission. See [NEXT_STEPS.md](NEXT_STEPS.md).
