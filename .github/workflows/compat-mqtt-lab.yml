@@ -14,8 +14,14 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify the new restricted socket-adapter workload
-        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/test_room_compat_idf.py
+      - name: Verify revised restricted MQTT framing and P3 workload
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_room_compat_idf.py
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -Isrc -Iexperiments/telemetry src/smart_mqtt.c experiments/telemetry/room_buderus.c tests/test_smart_mqtt.c -lm -o "$RUNNER_TEMP/st-wire"
+          "$RUNNER_TEMP/st-wire"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsanitize=undefined -fno-sanitize-recover=all -Isrc src/room_compat_policy.c tests/test_room_compat_policy.c -lm -o "$RUNNER_TEMP/st-policy"
+          "$RUNNER_TEMP/st-policy"
       - name: Fetch exact public SDK inputs, compile and smoke-test without a network
         shell: bash
         run: |

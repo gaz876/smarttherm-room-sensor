@@ -82,7 +82,7 @@ int main(void) {
     input[0]=0xc0;input[1]=0;
     assert(rx(2)==SMART_MQTT_CLOSE);
     connect_ok();
-    assert(!smart_mqtt_temperature(&state,&cfg,"23.5",4,input,sizeof input));
+    assert(!smart_mqtt_temperature(&state,&cfg,"23500",5,input,sizeof input));
     body[0]=0x21;body[1]=0x43;
     size_t pos=put(2,"#");body[pos++]=0;
     pos=put(pos,"aha/+/avty_t");body[pos++]=0;
@@ -90,11 +90,14 @@ int main(void) {
     assert(rx(frame(0x82,pos))==SMART_MQTT_OK);
     assert(replies==7&&!memcmp(reply,"\x90\x05\x21\x43\x80\x80\x00",7));
     assert(state.subscribed);
-    n=smart_mqtt_temperature(&state,&cfg,"-1.25",5,input,sizeof input);
+    n=smart_mqtt_temperature(&state,&cfg,"-1250",5,input,sizeof input);
     assert(n==4+strlen("aha/Lab_1/Lab_1_Tindoor/cmd_t")+5&&input[0]==0x30);
-    assert(input[n-5]=='-'&&!memcmp(input+n-5,"-1.25",5));
+    assert(input[n-5]=='-'&&!memcmp(input+n-5,"-1250",5));
+    assert(!smart_mqtt_temperature(&state,&cfg,"22.500",6,input,sizeof input));
+    assert(!smart_mqtt_temperature(&state,&cfg,"50001",5,input,sizeof input));
+    assert(!smart_mqtt_temperature(&state,&cfg,"-0",2,input,sizeof input));
     assert(!smart_mqtt_temperature(&state,&cfg,"1e2",3,input,sizeof input));
-    assert(!smart_mqtt_temperature(&state,&cfg,"23.5",4,input,n-10));
+    assert(!smart_mqtt_temperature(&state,&cfg,"23500",5,input,n-10));
     assert(!smart_mqtt_temperature(&state,&cfg,"2.",2,input,sizeof input));
     p(1,"aha/Lab_1/Lab_1_Flame/stat_t","ON",1);
     assert(retained&&!strcmp(received,"aha/Lab_1/Lab_1_Flame/stat_t"));

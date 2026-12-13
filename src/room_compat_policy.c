@@ -83,7 +83,7 @@ bool room_compat_value(const sht40_sample *s,room_status status,uint64_t now,uin
         s->measured_ms<=previous || now<s->measured_ms || now-s->measured_ms>=2500 ||
         now-s->measured_ms>=interval) return false;
     const unsigned q=(unsigned)(fabs(s->temperature)*1000.0+0.5);
-    int n=snprintf(out,cap,"%s%u.%03u",s->temperature<0&&q?"-":"",q/1000u,q%1000u);
+    int n=snprintf(out,cap,"%s%u",s->temperature<0&&q?"-":"",q);
     if (n<=0 || (size_t)n>=cap) {out[0]=0;return false;}
     return true;
 }

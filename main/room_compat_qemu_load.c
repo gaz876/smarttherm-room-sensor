@@ -70,6 +70,7 @@ static void load(void *arg) {
         const sht40_sample fake={.temperature=21.125,.humidity=47,.measured_ms=now,.valid=true};
         char value[16]={0};
         CHECK(room_compat_value(&fake,ROOM_OK,now,now-1,0,10000u,value,sizeof value));
+        CHECK(!strcmp(value,"21125"));
         CHECK(smart_mqtt_temperature(&session,&cfg,value,strlen(value),frame,sizeof frame)>0);
         CHECK(!room_compat_value(&fake,ROOM_OK,now+2500,now-1,0,10000u,value,sizeof value));
         CHECK(!room_compat_value(&fake,ROOM_IO_ERROR,now,now-1,0,10000u,value,sizeof value));

@@ -66,7 +66,7 @@ smart_mqtt_result smart_mqtt_rx(smart_mqtt *state, const smart_mqtt_cfg *cfg,
     const uint8_t *bytes, size_t n, uint8_t reply[SMART_MQTT_REPLY_CAP],
     size_t *reply_len, smart_mqtt_telemetry telemetry, void *ctx);
 /* Emits only a non-retained, non-retrying QoS0 update to the exact authorized
- * temperature topic; caller MUST authorize current measurement before calling. */
+ * temperature topic with PrecisionP3 integer millidegrees; offline tests only. */
 size_t smart_mqtt_temperature(const smart_mqtt *state, const smart_mqtt_cfg *cfg,
     const char *payload, size_t len, uint8_t *out, size_t cap);
 #endif

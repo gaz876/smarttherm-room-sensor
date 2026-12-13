@@ -11,9 +11,8 @@ typedef struct {
 typedef bool (*room_mqtt_client_gate)(void);
 /* Once per boot. Only protected, explicitly approved credentials. Gate
  * callbacks run in MQTT/manager tasks; must be nonblocking and thread-safe.
- * online checks STA only, not AP. Optional separate control gate is NULL
- * until controller watchdog/fallback behavior has been qualified. */
+ * online checks STA only, not AP. No command publications. */
 bool room_mqtt_client_start(const room_mqtt_client_config *, room_mqtt_client_gate online,
-                           room_mqtt_client_gate authorized, room_mqtt_client_gate control_authorized);
+                           room_mqtt_client_gate authorized);
 uint32_t room_mqtt_client_boiler_snapshot(uint64_t now_ms, uint64_t max_age_ms, int32_t out[ROOM_BOILER_COUNT]);
 #endif

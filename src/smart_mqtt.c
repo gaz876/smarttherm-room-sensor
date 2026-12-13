@@ -265,22 +265,21 @@ smart_mqtt_result smart_mqtt_rx(smart_mqtt *state, const smart_mqtt_cfg *cfg,
 close:
     *state=(smart_mqtt){0};return SMART_MQTT_CLOSE;
 }
-static bool decimal(const char *s,size_t n) {
-    if (!s || !n || n>12) return false;
+static bool indoor_p3(const char *s,size_t n) {
+    if (!s || !n || n>6) return false;
     size_t i=s[0]=='-'?1u:0u;
-    if (i==n || !digit((unsigned char)s[i])) return false;
-    do ++i; while (i<n && digit((unsigned char)s[i]));
-    if (i==n) return true;
-    if (s[i++]!='.' || i==n) return false;
-    do {
-        if (!digit((unsigned char)s[i++])) return false;
-    } while (i<n);
-    return true;
+    if (i==n || (s[i]=='0' && (i || n>1))) return false;
+    unsigned value=0;
+    for (;i<n;++i) {
+        if (!digit((unsigned char)s[i])) return false;
+        value=10u*value+(unsigned)(s[i]-'0');
+    }
+    return value<=50000u;
 }
 size_t smart_mqtt_temperature(const smart_mqtt *state, const smart_mqtt_cfg *cfg,
     const char *payload, size_t len, uint8_t *out, size_t cap) {
     if (!state || !state->connected || !state->subscribed ||
-        !smart_mqtt_config_valid(cfg) || !decimal(payload,len) || !out) return 0;
+        !smart_mqtt_config_valid(cfg) || !indoor_p3(payload,len) || !out) return 0;
     char name[96];
     const size_t length=topic(name,cfg->id,"Tindoor/cmd_t");
     const size_t remaining=2+length+len;

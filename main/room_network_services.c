@@ -70,7 +70,7 @@ static void prepare_mqtt(void) {
         p.port=8883;
         p.telemetry_acl_confirmed=true;
         mqtt_approved=true;
-        (void)room_mqtt_client_start(&p,mqtt_online,mqtt_permitted,NULL);
+        (void)room_mqtt_client_start(&p,mqtt_online,mqtt_permitted);
     }
     enroll_wipe(&p,sizeof p);enroll_wipe(role,sizeof role);
 }

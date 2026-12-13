@@ -24,14 +24,13 @@
 #define PERIOD_MS 250u
 #define NETWORK_TIMEOUT_MS 1000u
 #define CONNECT_LIMIT_MS 25000u
-#define CONTROL_MAX_AGE_MS 2500u
 static const char * const fields[ROOM_BOILER_COUNT]={"BoilerT","RetT","Modulation","Flame","CH"};
 static portMUX_TYPE snapshot_lock=portMUX_INITIALIZER_UNLOCKED;
 static room_buderus snapshot;
 static struct {
     room_mqtt_client_config cfg;
-    room_mqtt_client_gate online, authorized, control;
-    char subscribe[SUB_N][96], command[ROOM_MQTT_TOPIC_CAP], generic[64];
+    room_mqtt_client_gate online, authorized;
+    char subscribe[SUB_N][96], generic[64];
     room_buderus boiler;  /* Owned by the ESP-MQTT task while active. */
     uint64_t session, connected_at, attempted_ms;
     int sub_id;
@@ -116,13 +115,6 @@ static void publish_fresh(esp_mqtt_client_handle_t c) {
     if(now<s.measured_ms || now-s.measured_ms>=settings.interval_ms) return;
     /* Do not retry a particular observed sample, even after a socket error. */
     m.attempted_ms=s.measured_ms;
-    if(m.control && m.control() && active() && s.temperature>=-50 && s.temperature<=50 &&
-       now-s.measured_ms+NETWORK_TIMEOUT_MS < CONTROL_MAX_AGE_MS &&
-       now-s.measured_ms+NETWORK_TIMEOUT_MS < settings.interval_ms) {
-        if(esp_mqtt_client_publish(c,m.command,t,(int)strlen(t),0,0)<0) {
-            atomic_store(&m.fault,true); return;
-        }
-    }
     now=now_ms();
     if(!active() || now<s.measured_ms || now-s.measured_ms>=settings.interval_ms) return;
     char json[100];
@@ -246,7 +238,7 @@ static void owner(void *arg) {
     }
 }
 bool room_mqtt_client_start(const room_mqtt_client_config *fixed,room_mqtt_client_gate online,
-                           room_mqtt_client_gate authorized,room_mqtt_client_gate control_authorized) {
+                           room_mqtt_client_gate authorized) {
     if(!fixed || !online || !authorized || !fixed->port || !fixed->telemetry_acl_confirmed ||
        !host(fixed->hostname) || !visible(fixed->username,sizeof fixed->username,1) ||
        !visible(fixed->password,sizeof fixed->password,12) || !id(fixed->client_id,sizeof fixed->client_id) ||
@@ -254,8 +246,7 @@ bool room_mqtt_client_start(const room_mqtt_client_config *fixed,room_mqtt_clien
        strncmp(fixed->ca_pem,"-----BEGIN CERTIFICATE-----",27)!=0) return false;
     bool idle=false;
     if(!atomic_compare_exchange_strong(&launched,&idle,true)) return false;
-    m.cfg=*fixed; m.online=online; m.authorized=authorized; m.control=control_authorized;
-    if(!room_mqtt_expected_topic("aha",m.cfg.controller_id,ROOM_MQTT_INDOOR,m.command,sizeof m.command)) goto fail;
+    m.cfg=*fixed; m.online=online; m.authorized=authorized;
     int n=snprintf(m.generic,sizeof m.generic,"room/%s/measurements",m.cfg.client_id);
     if(n<=0 || (size_t)n>=sizeof m.generic) goto fail;
     for(unsigned i=0;i<SUB_N-2u;i++) {

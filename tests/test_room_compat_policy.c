@@ -17,7 +17,10 @@ int main(void) {
     sht40_sample s={.temperature=21.25,.valid=true,.measured_ms=1001};
     char out[16];
     assert(room_compat_value(&s,ROOM_OK,1200,1000,0,10000,out,sizeof out));
-    assert(!strcmp(out,"21.250"));
+    assert(!strcmp(out,"21250"));
+    s.temperature=-1.25;
+    assert(room_compat_value(&s,ROOM_OK,1200,1000,0,10000,out,sizeof out));
+    assert(!strcmp(out,"-1250"));
     assert(!room_compat_value(&s,ROOM_OK,3501,1000,0,10000,out,sizeof out));
     assert(!room_compat_value(&s,ROOM_OK,1200,1001,0,10000,out,sizeof out));
     assert(!room_compat_value(&s,ROOM_OK,1200,1000,1001,10000,out,sizeof out));
