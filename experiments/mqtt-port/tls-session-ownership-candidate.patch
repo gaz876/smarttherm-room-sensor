@@ -1,0 +1,180 @@
+diff --git a/components/mosquitto/port/net__esp_tls.c b/components/mosquitto/port/net__esp_tls.c
+--- a/components/mosquitto/port/net__esp_tls.c
++++ b/components/mosquitto/port/net__esp_tls.c
+@@ -51,7 +51,7 @@
+ 
+ #include "sys_tree.h"
+ 
+-#define MAX_CONNECTIONS (64)
++#define MAX_CONNECTIONS (4)
+ 
+ struct esp_tls_context {
+     int sock;
+@@ -99,6 +99,45 @@
+ }
+ 
+ 
++/* The pinned IDF TLS-session destructor frees TLS state but does not close
++ * the accepted socket. Clear the table before close, so fd reuse is safe. */
++static void release_tls(mosq_sock_t sock)
++{
++    if (sock == INVALID_SOCKET) {
++        return;
++    }
++    for (int i = 0; i < MAX_CONNECTIONS; i++) {
++        if (tls_ctx[i].sock == sock) {
++            esp_tls_t *tls = tls_ctx[i].tls;
++            tls_ctx[i].sock = INVALID_SOCKET;
++            tls_ctx[i].tls = NULL;
++            if (tls) {
++                esp_tls_server_session_delete(tls);
++            }
++            return;
++        }
++    }
++}
++
++static void reject_socket(mosq_sock_t sock)
++{
++    release_tls(sock);
++    if (sock != INVALID_SOCKET) {
++        COMPAT_CLOSE(sock);
++    }
++}
++
++/* The pinned synchronous wrapper marks the TLS connection DONE. Its
++ * elapsed-time check runs on WANT_READ/WRITE, so the accepted fd MUST be
++ * nonblocking before entry. The broker owner may wait/busy-poll within
++ * this limit; keep this option isolated until scheduler/stop qualification. */
++static bool establish_tls(mosq_sock_t sock, esp_tls_t *tls)
++{
++    return tls_cfg->tls_handshake_timeout_ms > 0 &&
++           tls_cfg->tls_handshake_timeout_ms <= 1000 &&
++           esp_tls_server_session_create(tls_cfg, sock, tls) == 0;
++}
++
+ struct mosquitto *net__socket_accept(struct mosquitto__listener_sock *listensock)
+ {
+     mosq_sock_t new_sock = INVALID_SOCKET;
+@@ -114,36 +153,33 @@
+         return NULL;
+     }
+ 
++    if (net__socket_nonblock(&new_sock)) {
++        return NULL; /* Existing helper closed it; no TLS allocation yet. */
++    }
+     if (tls_cfg) {
+-        // Finds first free spot in the context array
+-        int ctx;
+-        for (ctx = 0; ctx < MAX_CONNECTIONS; ++ctx) {
+-            if (tls_ctx[ctx].sock == INVALID_SOCKET) {
+-                tls_ctx[ctx].sock = new_sock;
+-                tls_ctx[ctx].tls = esp_tls_init();
+-                if (!tls_ctx[ctx].tls) {
+-                    log__printf(NULL, MOSQ_LOG_ERR, "Faled to create a new ESP-TLS context");
+-                    return NULL;
+-                }
+-                break;
+-            }
+-        }
+-        if (ctx >= MAX_CONNECTIONS) {
+-            log__printf(NULL, MOSQ_LOG_ERR, "Unable to create new ESP-TLS connection. Try increasing \"MAX_CONNECTIONS\"");
++        if (!listensock->listener ||
++            (listensock->listener->max_connections > 0 &&
++             listensock->listener->client_count >= listensock->listener->max_connections)) {
++            reject_socket(new_sock);
+             return NULL;
+         }
+-        int ret = esp_tls_server_session_create(tls_cfg, new_sock, tls_ctx[ctx].tls);
+-        if (ret != 0) {
+-            log__printf(NULL, MOSQ_LOG_ERR, "Unable to create new ESP-TLS session");
++        int ctx = 0;
++        while (ctx < MAX_CONNECTIONS && tls_ctx[ctx].sock != INVALID_SOCKET) {
++            ctx++;
++        }
++        if (ctx == MAX_CONNECTIONS) {
++            reject_socket(new_sock);
+             return NULL;
+         }
++        tls_ctx[ctx].sock = new_sock;
++        tls_ctx[ctx].tls = esp_tls_init();
++        if (!tls_ctx[ctx].tls || !establish_tls(new_sock, tls_ctx[ctx].tls)) {
++            reject_socket(new_sock);
++            return NULL;
++        }
+     }
+ 
+     G_SOCKET_CONNECTIONS_INC();
+-
+-    if (net__socket_nonblock(&new_sock)) {
+-        return NULL;
+-    }
+ 
+     if (db.config->set_tcp_nodelay) {
+         int flag = 1;
+@@ -154,7 +190,7 @@
+ 
+     new_context = context__init(new_sock);
+     if (!new_context) {
+-        COMPAT_CLOSE(new_sock);
++        reject_socket(new_sock);
+         return NULL;
+     }
+     new_context->listener = listensock->listener;
+@@ -355,8 +391,17 @@
+     errno = 0;
+     for (int i = 0; i < MAX_CONNECTIONS; ++i) {
+         if (tls_ctx[i].sock == mosq->sock) {
+-            return esp_tls_conn_read(tls_ctx[i].tls, buf, count);
+-        }
++            ssize_t n = esp_tls_conn_read(tls_ctx[i].tls, buf, count);
++            if (n < 0) {
++                errno = n == ESP_TLS_ERR_SSL_WANT_READ ? EAGAIN : EIO;
++                return -1;
++            }
++            return n;
++        }
++    }
++    if (tls_cfg) {
++        errno = EIO; /* A TLS listener must never process plain MQTT. */
++        return -1;
+     }
+     return read(mosq->sock, buf, count);
+ }
+@@ -367,8 +412,17 @@
+     errno = 0;
+     for (int i = 0; i < MAX_CONNECTIONS; ++i) {
+         if (tls_ctx[i].sock == mosq->sock) {
+-            return esp_tls_conn_write(tls_ctx[i].tls, buf, count);
+-        }
++            ssize_t n = esp_tls_conn_write(tls_ctx[i].tls, buf, count);
++            if (n < 0) {
++                errno = n == ESP_TLS_ERR_SSL_WANT_WRITE ? EAGAIN : EIO;
++                return -1;
++            }
++            return n;
++        }
++    }
++    if (tls_cfg) {
++        errno = EIO;
++        return -1;
+     }
+     return send(mosq->sock, buf, count, MSG_NOSIGNAL);
+ }
+@@ -437,15 +491,8 @@
+                 HASH_DELETE(hh_sock, db.contexts_by_sock, mosq_found);
+             }
+ #endif
++            release_tls(mosq->sock);
+             rc = COMPAT_CLOSE(mosq->sock);
+-            // Finds first free spot in the context array
+-            for (int i = 0; i < MAX_CONNECTIONS; ++i) {
+-                if (tls_ctx[i].sock == mosq->sock) {
+-                    tls_ctx[i].sock = INVALID_SOCKET;
+-                    esp_tls_server_session_delete(tls_ctx[i].tls);
+-                    break;
+-                }
+-            }
+ 
+             mosq->sock = INVALID_SOCKET;
+         }

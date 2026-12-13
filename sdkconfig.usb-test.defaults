@@ -1,0 +1,3 @@
+# Disconnected compile-only commissioning variant. Network remains disabled.
+CONFIG_ROOM_WITH_USB_COMMISSION=y
+CONFIG_ROOM_WIFI_HMAC_KEY_ID=-1

@@ -5,7 +5,7 @@ if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../components/mqtt/CMakeLists.txt")
     list(APPEND room_netlab_deps mqtt)
 endif()
 idf_component_register(SRCS "main.c" "room_apsta_session.c" "room_apsta_events.c" "room_apsta_task.c" "room_sec2_transport.c" "room_wifi_idf.c" "room_wifi_apsta_link.c" "room_wifi_identity_provider.c" "room_phone_channel.c" "room_sdk_stop.c" "room_network.c" "room_network_owner.c" "room_http_backend.c" "room_http_idf_driver.c" "room_http_idf_peer.c" "room_wifi_secure_store.c" "../src/sht40.c" "../src/room_measure.c" "../src/room_cloud_queue.c" "../src/room_mqtt_owner.c" "../src/room_mqtt_sample.c" "../src/room_mqtt_handoff.c" "../src/room_mqtt_exchange.c" "../src/room_mqtt_boot_lease.c" "room_mqtt_handoff_idf.c" "room_sensor_service.c"
-    INCLUDE_DIRS "../src" REQUIRES esp_driver_i2c esp_timer freertos log nvs_flash esp_driver_gpio esp_wifi esp_netif esp_event efuse esp_partition nvs_sec_provider protocomm esp_http_server esp_https_server app_update mbedtls esp-tls esp_hw_support lwip ${room_netlab_deps})
+    INCLUDE_DIRS "../src" REQUIRES esp_driver_i2c esp_timer freertos log nvs_flash esp_driver_gpio esp_wifi esp_netif esp_event efuse esp_partition nvs_sec_provider protocomm esp_http_server esp_https_server app_update mbedtls esp-tls esp_hw_support esp_driver_usb_serial_jtag lwip ${room_netlab_deps})
 
 # Experimental footprint only: retain the uncalled API in the link map.
 # Default startup passes no setup backend; no listener or credential provisioner.
@@ -53,4 +53,7 @@ if(CONFIG_ROOM_WITH_LOCAL_OTA)
 endif()
 if(CONFIG_ROOM_OTA_QEMU_FIXTURE)
     target_sources(${COMPONENT_LIB} PRIVATE "room_ota_qemu_fixture.c")
+endif()
+if(CONFIG_ROOM_WITH_USB_COMMISSION)
+    target_sources(${COMPONENT_LIB} PRIVATE "room_usb_commission.c")
 endif()

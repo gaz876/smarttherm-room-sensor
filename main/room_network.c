@@ -1,6 +1,9 @@
 #include "room_network.h"
 #include "room_network_owner.h"
 #include "sdkconfig.h"
+#ifdef CONFIG_ROOM_WITH_USB_COMMISSION
+#include "room_usb_commission.h"
+#endif
 #ifdef CONFIG_ROOM_WITH_AP_SETUP
 #include "room_http_idf_peer.h"
 #endif
@@ -18,6 +21,11 @@ static bool launched;
 static unsigned selected_key;
 static void network_task(void *arg) {
     (void)arg;
+#ifdef CONFIG_ROOM_WITH_USB_COMMISSION
+    room_usb_commission_run(selected_key);
+    vTaskDelete(NULL);
+    return;
+#endif
     room_secure_status status;
 #ifdef CONFIG_ROOM_WITH_AP_SETUP
     static room_http_backend backend;

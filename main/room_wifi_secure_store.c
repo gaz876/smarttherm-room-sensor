@@ -1,3 +1,4 @@
+#include "sdkconfig.h"
 #include "room_wifi_secure_store.h"
 #include "esp_efuse.h"
 #include "esp_efuse_table.h"
@@ -104,11 +105,12 @@ room_secure_status room_secure_identity_load(room_setup_identity *out) {
 }
 
 
-bool room_secure_service_read(room_service_secret id,void *out,size_t cap,size_t *written) {
-    static const char *const keys[ROOM_SERVICE_SECRET_COUNT]={
+static const char *const service_keys[ROOM_SERVICE_SECRET_COUNT]={
         "web_cert","web_key","web_ca","web_origin","cloud_url","cloud_token",
         "mqtt_host","mqtt_ca","mqtt_user","mqtt_pass","mqtt_id","mqtt_role","controller_id","time_server"
     };
+
+bool room_secure_service_read(room_service_secret id,void *out,size_t cap,size_t *written) {
     if (written) *written=0;
     if (!out || !cap || cap>4096u) return false;
     enroll_wipe(out,cap);
@@ -117,9 +119,46 @@ bool room_secure_service_read(room_service_secret id,void *out,size_t cap,size_t
     nvs_handle_t h;
     if (nvs_open_from_partition(PART,"room_services",NVS_READONLY,&h)!=ESP_OK) return false;
     size_t n=cap;
-    esp_err_t r=nvs_get_blob(h,keys[id],out,&n);
+    esp_err_t r=nvs_get_blob(h,service_keys[id],out,&n);
     nvs_close(h);
     if (r!=ESP_OK || !n || n>cap) {enroll_wipe(out,cap);return false;}
     *written=n;
     return true;
 }
+
+
+#ifdef CONFIG_ROOM_WITH_USB_COMMISSION
+bool room_secure_commission_write(unsigned id,const uint8_t *input,size_t n) {
+    if (!input || !n || n>4096u || !usable(NULL) || !service_owner ||
+        service_owner!=xTaskGetCurrentTaskHandle() || (id>=ROOM_SERVICE_SECRET_COUNT&&id!=255u))
+        return false;
+    const bool identity=id==255u;
+    if (identity) {
+        room_setup_identity decoded;
+        const bool ok=room_id_decode(&decoded,input,n);
+        enroll_wipe(&decoded,sizeof decoded);
+        if (!ok) return false;
+    } else {
+        static const uint16_t limit[ROOM_SERVICE_SECRET_COUNT]=
+            {2048,2048,2048,261,127,64,127,3071,63,95,32,19,31,15};
+        const bool binary=id==ROOM_SECRET_WEB_CERT || id==ROOM_SECRET_WEB_KEY || id==ROOM_SECRET_WEB_CA;
+        if (n>limit[id] || (!binary && memchr(input,0,n))) return false;
+    }
+    const char *key=identity?"identity":service_keys[id];
+    nvs_handle_t h;
+    if (nvs_open_from_partition(PART,identity?"setup_id":"room_services",NVS_READWRITE,&h)!=ESP_OK)
+        return false;
+    size_t m=0;
+    bool ok=nvs_get_blob(h,key,NULL,&m)==ESP_ERR_NVS_NOT_FOUND &&
+        nvs_set_blob(h,key,input,n)==ESP_OK && nvs_commit(h)==ESP_OK;
+    /* Read back the committed bytes; unknown outcome is not success and no
+     * existing value is ever overwritten even if the receipt was lost. */
+    static uint8_t readback[4096];
+    m=sizeof readback;
+    ok=ok && nvs_get_blob(h,key,readback,&m)==ESP_OK && m==n &&
+        memcmp(input,readback,n)==0;
+    enroll_wipe(readback,sizeof readback);
+    nvs_close(h);
+    return ok;
+}
+#endif

@@ -43,4 +43,11 @@ config ROOM_OTA_QEMU_FIXTURE
     bool "Disposable QEMU-only signed OTA integration fixture (never flash hardware)"
     depends on ROOM_WITH_LOCAL_OTA && ROOM_WIFI_HMAC_KEY_ID = -1
     default n
+config ROOM_WITH_USB_COMMISSION
+    bool "One-time isolated USB commissioning image (no network)"
+    depends on !ROOM_WITH_AP_SETUP && !ROOM_WITH_ADMIN_HTTPS && !ROOM_WITH_EXTERNAL_MQTT && !ROOM_WITH_CLOUD
+    default n
+    help
+        Requires an existing locked owner-approved HMAC eFuse key.
+        This image writes only vacant protected records. Never use as normal firmware.
 endmenu

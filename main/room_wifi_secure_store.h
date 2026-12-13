@@ -20,4 +20,9 @@ typedef enum {
     ROOM_SERVICE_SECRET_COUNT
 } room_service_secret;
 bool room_secure_service_read(room_service_secret id, void *out, size_t cap, size_t *written);
+/* Only available in the separately compiled USB-only commissioning image.
+ * Caller must prove its physical lease before each call. 255 is setup identity. */
+#ifdef CONFIG_ROOM_WITH_USB_COMMISSION
+bool room_secure_commission_write(unsigned record,const uint8_t *input,size_t length);
+#endif
 #endif

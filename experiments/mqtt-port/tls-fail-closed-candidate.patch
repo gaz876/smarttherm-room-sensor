@@ -1,0 +1,63 @@
+diff --git a/components/mosquitto/port/broker.c b/components/mosquitto/port/broker.c
+index 7033592..c380925 100644
+--- a/components/mosquitto/port/broker.c
++++ b/components/mosquitto/port/broker.c
+@@ -100,7 +100,7 @@ static void listeners__stop(void)
+     listensock_index = 0;
+ }
+ 
+-void net__set_tls_config(esp_tls_cfg_server_t *config);
++int net__set_tls_config(const esp_tls_cfg_server_t *config);
+ 
+ void mosq_broker_stop(void)
+ {
+@@ -156,7 +156,12 @@ int mosq_broker_run(struct mosq_broker_config *broker_config)
+     config__init(&config);
+ 
+     if (broker_config->tls_cfg) {
+-        net__set_tls_config(broker_config->tls_cfg);
++        rc = net__set_tls_config(broker_config->tls_cfg);
++        if (rc != MOSQ_ERR_SUCCESS) {
++            config__cleanup(&config);
++            net__broker_cleanup();
++            return rc;
++        }
+     }
+     if (broker_config->handle_message_cb) {
+         g_mosq_message_callback = broker_config->handle_message_cb;
+diff --git a/components/mosquitto/port/net__esp_tls.c b/components/mosquitto/port/net__esp_tls.c
+index cbe7715..b48a610 100644
+--- a/components/mosquitto/port/net__esp_tls.c
++++ b/components/mosquitto/port/net__esp_tls.c
+@@ -61,16 +61,23 @@ struct esp_tls_context {
+ static struct esp_tls_context tls_ctx[MAX_CONNECTIONS];
+ static esp_tls_cfg_server_t *tls_cfg;
+ 
+-void net__set_tls_config(esp_tls_cfg_server_t *config)
++int net__set_tls_config(const esp_tls_cfg_server_t *config)
+ {
+-    if (config) {
+-        tls_cfg = mosquitto__calloc(1, sizeof(esp_tls_cfg_server_t));
+-        if (tls_cfg) {
+-            memcpy(tls_cfg, config, sizeof(esp_tls_cfg_server_t));
+-        } else {
+-            log__printf(NULL, MOSQ_LOG_ERR, "Unable to allocate ESP-TLS configuration structure, continuing with plain TCP transport only");
+-        }
++    /* A caller requiring TLS must be able to stop before starting a listener.
++     * Enforce explicit identity, client trust and a bounded handshake. */
++    if (!config || tls_cfg || !config->servercert_buf || !config->servercert_bytes ||
++        !config->serverkey_buf || !config->serverkey_bytes ||
++        !config->cacert_buf || !config->cacert_bytes ||
++        config->tls_handshake_timeout_ms == 0 || config->tls_handshake_timeout_ms > 3000) {
++        return MOSQ_ERR_INVAL;
+     }
++    esp_tls_cfg_server_t *copy = mosquitto__calloc(1, sizeof(*copy));
++    if (!copy) {
++        return MOSQ_ERR_NOMEM;
++    }
++    *copy = *config;
++    tls_cfg = copy;
++    return MOSQ_ERR_SUCCESS;
+ }
+ 
+ void net__broker_init(void)
